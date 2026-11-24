@@ -22,15 +22,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.mangle.retailshopapp.credit.model.CreditRequestType;
 import com.mangle.retailshopapp.credit.model.RcCreditReq;
-import com.mangle.retailshopapp.credit.model.RcTxnDetail;
-import com.mangle.retailshopapp.credit.model.RcTxnHeader;
 import com.mangle.retailshopapp.credit.service.RcCreditReqService;
-import com.mangle.retailshopapp.credit.service.RcTxnHeaderService;
 import com.mangle.retailshopapp.customer.model.CustomerDetails;
 import com.mangle.retailshopapp.customer.model.CustomerTripLedger;
 import com.mangle.retailshopapp.customer.repo.CustomerDetailsRepository;
 import com.mangle.retailshopapp.customer.repo.CustomerTripLedgerRepository;
 import com.mangle.retailshopapp.customer.service.CustDetailsRechargeService;
+import com.mangle.retailshopapp.sales.model.RcTxnDetail;
+import com.mangle.retailshopapp.sales.model.RcTxnHeader;
+import com.mangle.retailshopapp.sales.service.RcTxnHeaderService;
 import com.mangle.retailshopapp.water.model.CustomerPayment;
 import com.mangle.retailshopapp.water.model.CustomerPendingTripsDTO;
 import com.mangle.retailshopapp.water.model.CustomerWithCreditPointsDTO;

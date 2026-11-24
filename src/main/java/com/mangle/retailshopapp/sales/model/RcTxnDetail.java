@@ -1,4 +1,4 @@
-package com.mangle.retailshopapp.credit.model;
+package com.mangle.retailshopapp.sales.model;
 
 import java.math.BigDecimal;
 

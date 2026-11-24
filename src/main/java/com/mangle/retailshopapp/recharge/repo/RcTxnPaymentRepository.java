@@ -61,7 +61,7 @@ public interface RcTxnPaymentRepository extends JpaRepository<RcTxnPayment, RcTx
      */
     @Query("""
             select p.lineType, coalesce(sum(p.amount), 0), count(p)
-              from RcTxnPayment p, com.mangle.retailshopapp.credit.model.RcTxnHeader h
+              from RcTxnPayment p, com.mangle.retailshopapp.sales.model.RcTxnHeader h
              where h.txnId = p.id.txnId
                and h.statusCode = 'SETTLED'
                and p.creDttm >= :dayStart and p.creDttm < :dayEnd
