@@ -25,8 +25,4 @@ public class CustDetailsRechargeService {
     public List<CustomerDetails> getCustomerByName(String name) {
         return repository.findCustomersByName(name);
     }
-
-    public CustomerDetails getBankByName(String name) {
-        return repository.findBankByName(name);
-    }
 }

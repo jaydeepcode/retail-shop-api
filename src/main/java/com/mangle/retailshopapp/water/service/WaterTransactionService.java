@@ -20,14 +20,13 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.mangle.retailshopapp.credit.model.CreditRequestType;
-import com.mangle.retailshopapp.credit.model.RcCreditReq;
-import com.mangle.retailshopapp.credit.service.RcCreditReqService;
 import com.mangle.retailshopapp.customer.model.CustomerDetails;
 import com.mangle.retailshopapp.customer.model.CustomerTripLedger;
 import com.mangle.retailshopapp.customer.repo.CustomerDetailsRepository;
 import com.mangle.retailshopapp.customer.repo.CustomerTripLedgerRepository;
-import com.mangle.retailshopapp.customer.service.CustDetailsRechargeService;
+import com.mangle.retailshopapp.recharge.model.RcTxnPayment;
+import com.mangle.retailshopapp.recharge.model.RcTxnPaymentId;
+import com.mangle.retailshopapp.recharge.repo.RcTxnPaymentRepository;
 import com.mangle.retailshopapp.sales.model.RcTxnDetail;
 import com.mangle.retailshopapp.sales.model.RcTxnHeader;
 import com.mangle.retailshopapp.sales.service.RcTxnHeaderService;
@@ -53,18 +52,16 @@ public class WaterTransactionService {
     private WaterPurchasePartyRepo waterPurchasePartyRepo;
 
     @Autowired
-    private RcCreditReqService creditReqService;
+    private RcTxnHeaderService txnHeaderService;
 
     @Autowired
-    private RcTxnHeaderService txnHeaderService;
+    private RcTxnPaymentRepository txnPaymentRepository;
 
     @Autowired
     private CustomerTripLedgerRepository customerTripLedgerRepository;
 
     @Autowired
     private CustomerDetailsRepository customerDetailsRepository;
-    @Autowired
-    private CustDetailsRechargeService customerDetailsService;
 
     @Autowired
     private FlowRateService flowRateService;
@@ -149,16 +146,6 @@ public class WaterTransactionService {
         return purchaseTransactionDTO;
     }
 
-    private RcCreditReq populateCreditDebitRecord(Integer customerId, CreditRequestType reqType, BigDecimal amount) {
-        RcCreditReq creditReq = new RcCreditReq();
-        creditReq.setCredDttm(LocalDateTime.now());
-        creditReq.setCustId(customerId);
-        creditReq.setReqAmt(amount);
-        creditReq.setReqType(reqType.toString());
-
-        return creditReqService.saveCreditRequest(creditReq);
-    }
-
     private CustomerTripLedger generateCreditTransction(Integer customerId, BigDecimal tripAmount,
             BigDecimal latestBalanceAmount, String username, String pumpUsed) {
 
@@ -202,9 +189,18 @@ public class WaterTransactionService {
     }
 
     /**
-     * Writes a deposit ledger row, a payment header, its detail line and - for UPI - a credit
-     * acknowledgement row. Those were four separate transactions until now, so a failure part way
-     * through left the customer's balance and the payment record disagreeing with each other.
+     * Writes a deposit ledger row, a payment header, its detail line and its tender line in one
+     * transaction, so a failure part way through cannot leave the customer's balance and the
+     * payment record disagreeing with each other.
+     *
+     * <p>⚠ The tender is written straight into {@code rc_txn_payment} — {@code CASH} or
+     * {@code UPI}, amount always positive — the same shape V13 backfills history into
+     * (design-domain.md §4.3, R4). The legacy encoding this replaced (a {@code CRDT} line in
+     * {@code rc_txn_details} plus {@code amt_tndred=0 / amt_returned=-amount}) is incompatible
+     * with V14's {@code CHECK (amt_returned >= 0)} and is gone, along with the bank
+     * pseudo-customer acknowledgement it was built on (`recharge-technical-decisions.md` §9.3 —
+     * "that method and that literal both disappear at cutover"). Water does not yet post this
+     * tender to the ledger; that is S7 (`implementation-plan.md` §1.2, R4).
      */
     @Transactional
     public WaterPurchaseTransactionDTO persistPayment(Integer customerId, CustomerPayment customerPayment,
@@ -217,16 +213,13 @@ public class WaterTransactionService {
         generateDepositTransction(customerId, customerPayment.getPaymentAmount(), latestBalanceAmount, username);
         RcTxnHeader paidTransaction = generateRechargeCashTransaction(customerPayment);
 
-        if (customerPayment.getPaymentMode() == PaymentMethod.UPI) {
-            RcCreditReq bankTransferAck = generateRechargeUPIPaidTransaction(customerPayment.getPaymentAmount());
-            RcTxnDetail rcBankTransfer = new RcTxnDetail();
-            rcBankTransfer.setTxnFlg("CRDT");
-            rcBankTransfer.setAmount(customerPayment.getPaymentAmount().negate());
-            rcBankTransfer.setRcTxnHeader(paidTransaction);
-            rcBankTransfer.setReferenceNo(String.valueOf(bankTransferAck.getId()));
-            rcBankTransfer.setRefCompany(" ");
-            txnHeaderService.saveTransactionDetails(rcBankTransfer);
-        }
+        RcTxnPayment tender = new RcTxnPayment();
+        tender.setId(new RcTxnPaymentId(paidTransaction.getTxnId(), (short) 1));
+        tender.setLineType(customerPayment.getPaymentMode().toString());
+        tender.setAmount(customerPayment.getPaymentAmount());
+        tender.setCreDttm(paidTransaction.getTxnDttm());
+        txnPaymentRepository.save(tender);
+
         WaterPurchaseTransactionDTO waterPurchaseTransactionDTO = new WaterPurchaseTransactionDTO();
         if (latestBalanceAmount.compareTo(customerPayment.getPaymentAmount()) == 0) {
             waterPurchaseTransactionDTO.setRcCreditReqList(new ArrayList<>());
@@ -240,24 +233,19 @@ public class WaterTransactionService {
         return waterPurchaseTransactionDTO;
     }
 
-    private RcCreditReq generateRechargeUPIPaidTransaction(BigDecimal paymentAmount) {
-        CustomerDetails bankAccount = customerDetailsService.getBankByName("janata sahakari");
-
-        return populateCreditDebitRecord(bankAccount.getCustId(), CreditRequestType.DBT, paymentAmount.negate());
-
-    }
-
     private RcTxnHeader generateRechargeCashTransaction(CustomerPayment customerPayment) {
         RcTxnHeader header = new RcTxnHeader();
         header.setTxnDttm(LocalDateTime.now());
         header.setTxnTotalAmt(customerPayment.getPaymentAmount());
+        // amt_tndred / amt_returned are the cash portion of the basket and both are
+        // always >= 0 (design-domain.md §4.1, D6) — a UPI sale tenders no cash and
+        // gives no change, it does not "return" the total.
         if (customerPayment.getPaymentMode() == PaymentMethod.CASH) {
             header.setAmtTndred(customerPayment.getPaymentAmount());
-            header.setAmtReturned(BigDecimal.ZERO);
-        } else if (customerPayment.getPaymentMode() == PaymentMethod.UPI) {
+        } else {
             header.setAmtTndred(BigDecimal.ZERO);
-            header.setAmtReturned(customerPayment.getPaymentAmount().negate());
         }
+        header.setAmtReturned(BigDecimal.ZERO);
 
         header.setTxnDetails(new ArrayList<>());
 
