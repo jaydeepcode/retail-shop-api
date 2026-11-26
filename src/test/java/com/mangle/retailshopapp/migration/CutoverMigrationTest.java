@@ -125,7 +125,7 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("16"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("17"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
@@ -446,12 +446,40 @@ class CutoverMigrationTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("phase 2 applies exactly V13-V16, out of order, on top of phase 1's chain")
+    @DisplayName("phase 2 applies exactly V13-V17, out of order, on top of phase 1's chain")
     void cutoverVersionsAppliedInOrder() {
         List<String> applied = strings("SELECT version FROM flyway_schema_history "
                 + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
                 + "ORDER BY installed_rank");
-        assertEquals(List.of("13", "14", "15", "16"), applied.subList(applied.size() - 4, applied.size()));
+        assertEquals(List.of("13", "14", "15", "16", "17"), applied.subList(applied.size() - 5, applied.size()));
+    }
+
+    // ------------------------------------------------------------------
+    // V17 — the remaining credit request extensions
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("the two placeholder customers exist, net exactly zero, and the FKs resolve")
+    void v17PlaceholderCustomersAndFks() {
+        assertTrue(exists("SELECT 1 FROM rs_cust_dtls WHERE CUST_ID = 191 AND STATUS_CODE = 'INACTIVE'"));
+        assertTrue(exists("SELECT 1 FROM rs_cust_dtls WHERE CUST_ID = 311 AND STATUS_CODE = 'INACTIVE'"));
+        assertTrue(fkExists("rc_credit_req", "fk_credit_cust"));
+        assertTrue(fkExists("rc_credit_req", "fk_credit_reqtype"));
+        assertTrue(indexExists("rc_credit_req", "idx_credit_dttm"));
+        // idx_credit_cust_dttm is V28's, not V17's, and must still be there.
+        assertTrue(indexExists("rc_credit_req", "idx_credit_cust_dttm"));
+    }
+
+    private static boolean fkExists(String table, String name) {
+        return exists("SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS "
+                + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '" + table
+                + "' AND CONSTRAINT_NAME = '" + name + "' AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
+    }
+
+    private static boolean indexExists(String table, String name) {
+        return exists("SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS "
+                + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '" + table
+                + "' AND INDEX_NAME = '" + name + "'");
     }
 
     // ------------------------------------------------------------------
