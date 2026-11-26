@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.accounting;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -106,6 +108,7 @@ class LedgerCloseServiceTest {
         // owner's decision of 2026-11-02 for INC_SUNDRY_SHOP and nothing else;
         // V35/V36 are S6's opening balances (local-dev/OWNER-GATE.md).
         registry.add("spring.flyway.target", () -> "34");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

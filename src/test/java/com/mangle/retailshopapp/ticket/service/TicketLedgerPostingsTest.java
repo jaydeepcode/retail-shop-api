@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.ticket.service;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -78,6 +80,7 @@ class TicketLedgerPostingsTest {
         // migration that the entity depends on breaks every test still pinned
         // below it — which is how V33 was caught here rather than in production.
         registry.add("spring.flyway.target", () -> "33");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

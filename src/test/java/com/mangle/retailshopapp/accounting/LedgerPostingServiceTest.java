@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.accounting;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -75,6 +77,7 @@ class LedgerPostingServiceTest {
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
         registry.add("spring.flyway.target", () -> "27");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

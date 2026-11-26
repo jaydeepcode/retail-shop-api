@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.recharge.service;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -95,6 +97,7 @@ class RechargeFailureResolutionServiceTest {
         registry.add("spring.flyway.baseline-version", () -> "8");
         // V29 is the head this slice adds. The cap still excludes V13-V19.
         registry.add("spring.flyway.target", () -> "29");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

@@ -484,6 +484,29 @@ ones to stop describing its own slice.
 **V13-V19 are excluded by all three**, and raising a cap does not relax that — V28 is above
 the reserved block, not inside it.
 
+**⚠ "Excluded by the cap" stopped being true the moment V13-V19 existed as files, and every
+gate plus every `@DynamicPropertySource` service test needed a second mechanism once that
+happened.** A cap only matters relative to what is *already applied*. On every FRESH
+container — which is what every one of these tests starts from — nothing is applied yet, so
+`out-of-order=false` imposes no ordering at all: Flyway just walks every resolved migration
+ascending up to the target. A target of 27, 28, 29... now walks straight through 13-19 on
+the way, because they sort below all of them. Confirmed by running the suite the moment V13
+existed: `LedgerMigrationTest`, `OperatorPresetMigrationTest`, `RechargeCounterMigrationTest`,
+`SundryIncomeMigrationTest` and `TicketBookingMigrationTest`'s own `appliedVersions` assertions
+failed exactly as written — "V13-V19 must never appear here" — and two service tests
+(`RechargeSettlementServiceTest.saravateIsRefused`, `CreditBookRepositoryTest`'s customer-323
+case) failed for a *functional* reason: V16 had actually retired `SARAVATE` and V13 had moved
+rows these tests' own fixtures depended on, underneath them.
+
+**Fix:** `PreCutoverMigrations` (`src/test/java/.../migration/PreCutoverMigrations.java`)
+copies the real migration directory to a temp folder with V13-V19 physically absent, and every
+pre-S6 gate and service test points its Flyway `locations` at that copy instead of
+`classpath:db/migration`. This is not a workaround — it restores the actual environment each
+of those tests was written against and must keep testing: a database the live legacy writer
+is still using, which is exactly the database V13-V19 are "incompatible with" (§ above). Only
+`CutoverMigrationTest` and `RechargeMigrationTest` (capped at 12, genuinely below the block)
+use the real, unfiltered classpath.
+
 Note that two of the new gate's assertions are **writes, not `INFORMATION_SCHEMA` reads**: a
 negative surcharge must be refused, and two customers must be able to take credit in the same
 second. A dropped index and an index that never existed look identical to a structural check,

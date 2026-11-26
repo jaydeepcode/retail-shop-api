@@ -1,9 +1,6 @@
 package com.mangle.retailshopapp.migration;
 
-import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -11,8 +8,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
@@ -87,26 +82,23 @@ class CutoverMigrationTest {
     static int zeroAmountTxn;
     static int alreadyBackfilledTxn;
 
-    /** Matches V13-V19 by filename, however many of them exist as files today. */
-    private static final Pattern CUTOVER_FILE = Pattern.compile("^V1[3-9]__.*\\.sql$");
-
     @BeforeAll
-    static void migrateAndSeedAndMigrate() throws SQLException, IOException {
-        // Phase 1: everything EXCEPT V13-V19, mirroring production's actual
-        // current state — V9-V12 and V20-V34 are already applied there, and
-        // V13-V19 do not exist yet. A fresh container cannot be capped at
-        // "34 but skip 13-19" by `target` alone: with nothing applied yet,
-        // Flyway simply walks every resolved migration up to the target in
-        // ascending order, which would run V13 against EMPTY tables before
-        // this test ever seeds its data — exactly what a first draft of this
-        // test did, and the resulting failure ("Unknown column 'c.TXN_ID'")
-        // was this test's bug, not V13's: a FRESH, single-pass migrate can
-        // never reproduce the two-phase history a real database actually
-        // has. Physically excluding the files is what makes phase 1 honest.
-        Path phase1Dir = copyMigrationsExcludingCutoverFiles();
+    static void migrateAndSeedAndMigrate() throws SQLException {
+        // Phase 1: everything EXCEPT V13-V19 (PreCutoverMigrations), mirroring
+        // production's actual current state — V9-V12 and V20-V34 are already
+        // applied there, and V13-V19 do not exist yet. A fresh container
+        // cannot be capped at "34 but skip 13-19" by `target` alone: with
+        // nothing applied yet, Flyway simply walks every resolved migration up
+        // to the target in ascending order, which would run V13 against EMPTY
+        // tables before this test ever seeds its data — exactly what a first
+        // draft of this test did, and the resulting failure ("Unknown column
+        // 'c.TXN_ID'") was this test's bug, not V13's: a FRESH, single-pass
+        // migrate can never reproduce the two-phase history a real database
+        // actually has. Physically excluding the files is what makes phase 1
+        // honest.
         Flyway.configure()
                 .dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
-                .locations("filesystem:" + phase1Dir)
+                .locations(PreCutoverMigrations.location())
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
                 .outOfOrder(false)
@@ -125,24 +117,10 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("18"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("19"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
-    }
-
-    private static Path copyMigrationsExcludingCutoverFiles() throws IOException {
-        Path source = Path.of("src/main/resources/db/migration");
-        Path dest = Files.createTempDirectory("cutover-migration-test-phase1");
-        try (Stream<Path> files = Files.list(source)) {
-            for (Path file : files.filter(Files::isRegularFile).toList()) {
-                String name = file.getFileName().toString();
-                if (name.endsWith(".sql") && !CUTOVER_FILE.matcher(name).matches()) {
-                    Files.copy(file, dest.resolve(name));
-                }
-            }
-        }
-        return dest;
     }
 
     /**
@@ -468,13 +446,26 @@ class CutoverMigrationTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("phase 2 applies exactly V13-V18, out of order, on top of phase 1's chain")
+    @DisplayName("phase 2 applies exactly V13-V19, out of order, on top of phase 1's chain — "
+            + "the whole reserved cutover block, in one pass")
     void cutoverVersionsAppliedInOrder() {
         List<String> applied = strings("SELECT version FROM flyway_schema_history "
                 + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
                 + "ORDER BY installed_rank");
-        assertEquals(List.of("13", "14", "15", "16", "17", "18"),
-                applied.subList(applied.size() - 6, applied.size()));
+        assertEquals(List.of("13", "14", "15", "16", "17", "18", "19"),
+                applied.subList(applied.size() - 7, applied.size()));
+    }
+
+    // ------------------------------------------------------------------
+    // V19 — the remaining recharge query indexes
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("the three remaining read-path indexes on rc_recharge all exist")
+    void v19IndexesExist() {
+        assertTrue(indexExists("rc_recharge", "idx_rech_oper_route_dttm"));
+        assertTrue(indexExists("rc_recharge", "idx_rech_creby_dttm"));
+        assertTrue(indexExists("rc_recharge", "idx_rech_extref"));
     }
 
     // ------------------------------------------------------------------

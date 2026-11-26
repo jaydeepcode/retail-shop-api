@@ -78,7 +78,7 @@ class RechargeCounterMigrationTest {
     static void migrate() {
         Flyway.configure()
                 .dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
-                .locations("classpath:db/migration")
+                .locations(PreCutoverMigrations.location())
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
                 // Still V13-V19 that must never run: V13 moves the CRDT rows out

@@ -224,6 +224,52 @@ UPDATE rc_txn_header SET amt_returned = 0 WHERE amt_returned < 0;
 -- ============================================================================
 -- (e) Backfill rc_credit_req.TXN_ID from the backup
 -- ============================================================================
+-- ⚠ rc_credit_req.TXN_ID IS V28's COLUMN, NOT V17's, AND V13 CANNOT ASSUME
+-- V28 HAS ALREADY RUN. On every real database (the developer restore,
+-- production) it has — V20-V34 are already applied there, which is the
+-- whole reason V13-V19 need the one-time out-of-order override this file's
+-- own header and db/migration/README.md document. But `out-of-order=false`
+-- imposes no such ordering on a FRESH database: with nothing yet applied,
+-- Flyway simply walks every version ascending, so V13 runs at position 13,
+-- fourteen migrations before V28 ever adds this column. Every Testcontainers
+-- test in this project that boots a fresh container past V13 hit exactly
+-- this — "Unknown column 'c.TXN_ID'" — the moment this file existed, which
+-- is what caught it.
+--
+-- The fix is for V13 to guarantee the column (and V28's FK and index on it)
+-- exist itself, using V28's OWN guard condition — whether CRE_BY exists —
+-- so the two migrations converge regardless of which one a given database
+-- reaches first:
+--   * real databases (V28 already ran): CRE_BY already exists, so this
+--     block is a no-op and V13 proceeds straight to using the column V28
+--     created;
+--   * a fresh database (V13 reaches here first): this block creates
+--     EXACTLY what V28 would have — same columns, same FK, same index — so
+--     that when V28 later finds CRE_BY already present, ITS OWN guard skips
+--     its ALTER entirely, and neither migration conflicts with the other.
+-- This is not V13 taking over V28's design intent — CRE_BY and NOTE stay
+-- unpopulated here, exactly as V28 left them for history. It is V13 making
+-- itself safe to run before OR after V28, which out-of-order=false does not
+-- otherwise guarantee.
+SET @col_exists = (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rc_credit_req' AND COLUMN_NAME = 'CRE_BY'
+);
+SET @sql = IF(
+    @col_exists = 0,
+    'ALTER TABLE rc_credit_req
+        ADD COLUMN CRE_BY INT          NULL,
+        ADD COLUMN NOTE   VARCHAR(255) NULL,
+        ADD COLUMN TXN_ID MEDIUMINT    NULL,
+        ADD KEY idx_credit_txn (TXN_ID),
+        ADD CONSTRAINT fk_credit_creby FOREIGN KEY (CRE_BY)
+            REFERENCES rc_user (id) ON DELETE SET NULL,
+        ADD CONSTRAINT fk_credit_txn FOREIGN KEY (TXN_ID)
+            REFERENCES rc_txn_header (TXN_ID)',
+    'SELECT ''rc_credit_req.CRE_BY exists'' AS Info'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
 -- Links each legacy credit-tab row back to the settlement it arose from,
 -- which V17 can then foreign-key. Idempotent regardless of prior run state:
 -- re-assigning the same TXN_ID a second time is a no-op.
