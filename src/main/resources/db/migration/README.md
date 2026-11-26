@@ -238,6 +238,61 @@ than against the documents.
 to V28/V29 to V29/V30 to V30/V31. That is still free for the reason stated above: they are
 S6 go-live work and apply after everything here regardless.
 
+## ⚠ V13-V19 need a one-time `out-of-order=true` override to apply AT ALL
+
+Found while writing them, not while planning them — exactly the kind of thing this file
+exists to record before it strands a cutover morning.
+
+**The mechanism that has been keeping V13-V19 out all along is `spring.flyway.target=34`,
+not `out-of-order=false`.** Every comment in V20, V27, V28, V29, V30, V33 and V34 says
+"V13-V19 are reserved cutover work" and reasons about them as though simply raising the
+target once they exist would let them slot in under V20. **It will not.** `out-of-order=false`
+does not just forbid *skipping* a low migration — it forbids *ever applying* one once a
+higher version is already in `flyway_schema_history`. The moment V20 (or any migration
+above V12) is applied to a database, V13-V19 become permanently out-of-order relative to
+it, by construction, regardless of when they are written.
+
+**Verified empirically**, not reasoned about: a Testcontainers MySQL migrated through V34
+with V13-V19 absent from the classpath (mirroring production's actual current state),
+then given a classpath that includes V13 with `out-of-order=false`, fails immediately —
+
+```
+Validate failed: Migrations have failed validation
+Detected resolved migration not applied to database: 13.
+To ignore this migration, set -ignoreMigrationPatterns='*:ignored'.
+To allow executing this migration, set -outOfOrder=true.
+```
+
+— and succeeds, applying V13 as `"13 [out of order]"`, once `out-of-order=true` is set for
+that one invocation.
+
+**Why this is safe here despite design-domain.md §6.1 P0.3's warning against
+`out-of-order=true` in general.** That warning is about applying V13-V16 against a
+*partially migrated* database — skipping ahead of their own prerequisites, which could
+silently run V14's gate before V13 populated what it gates. That is not what happens here:
+by cutover day everything V13-V19 actually depends on (V9-V12's tables, and nothing in
+V20-V34 — they were deliberately written not to need it, which is the whole reason V20, V28
+and V29 exist in the first place) is already applied. V13-V19 are *behind* in version
+number only, not in prerequisite. Flipping `out-of-order` lets them fill a numbering gap
+left behind by history, not lets them skip ahead of something they need.
+
+**The procedure, once per database, not a permanent setting:**
+
+1. Set `SPRING_FLYWAY_OUT_OF_ORDER=true` (or the equivalent `-D` system property) for the
+   ONE application startup that runs V13-V19 — an environment-variable override on top of
+   `application.properties`' permanent `false`, not an edit to the file. Confirm with
+   `SELECT * FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 10` afterwards
+   that 13-19 landed with `success=1`.
+2. **Do not leave it set.** The next restart, and every one after, must boot with the
+   permanent `out-of-order=false` restored — that is the setting design-domain.md §6.1 P0.3
+   correctly wants as the steady state, guarding against a *future* migration ever being
+   written with a version number that falls behind the current head by accident.
+
+This is the same shape of gotcha as the V8 checksum repair above: a one-time, documented,
+environment-level step that the normal `mvn test` / container-profile path never exercises,
+because `RechargeMigrationTest`, `LedgerMigrationTest` and `RechargeCounterMigrationTest` all
+cap their own target below 13 and never reach this edge.
+
 ### ⚠ What V13 must now do, and could not be written here
 
 `RcTxnPaymentRepository.tenderMixOn` — the day summary's tender mix — is dated by
