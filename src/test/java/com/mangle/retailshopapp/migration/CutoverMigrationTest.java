@@ -112,7 +112,7 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("13"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("14"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
@@ -358,6 +358,34 @@ class CutoverMigrationTest {
         assertEquals(1, count("SELECT COUNT(*) FROM rc_txn_payment WHERE TXN_ID = " + alreadyNewStyleTxn),
                 "V13 must not add a second, duplicate CASH line on top of the one "
                         + "the new write path already posted");
+    }
+
+    // ------------------------------------------------------------------
+    // V14 — gate 1 passed, and the CHECK constraint is in place
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("V14's gate passes against this seeded data, and lands at v14")
+    void v14GatePassed() {
+        List<String> applied = strings("SELECT version FROM flyway_schema_history "
+                + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
+                + "ORDER BY installed_rank");
+        assertEquals(List.of("13", "14"), applied.subList(applied.size() - 2, applied.size()),
+                "phase 2 should apply exactly V13 then V14, out of order, on top of phase 1's chain");
+    }
+
+    @Test
+    @DisplayName("ck_txnh_amt_returned exists and rejects a negative value")
+    void checkConstraintAdded() throws SQLException {
+        assertTrue(exists("SELECT 1 FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS "
+                + "WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_txnh_amt_returned'"));
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            org.junit.jupiter.api.Assertions.assertThrows(SQLException.class, () ->
+                    s.execute("INSERT INTO rc_txn_header (TXN_DTTM, txn_total_amt, amt_tndred, amt_returned) "
+                            + "VALUES ('2026-01-08 10:00:00', 10.00, 0.00, -5.00)"),
+                    "the legacy UPI encoding (amt_tndred=0 / amt_returned=-amount) "
+                            + "must now be rejected outright");
+        }
     }
 
     // ------------------------------------------------------------------
