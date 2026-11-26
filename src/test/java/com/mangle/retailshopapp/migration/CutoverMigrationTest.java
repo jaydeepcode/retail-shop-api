@@ -74,6 +74,19 @@ class CutoverMigrationTest {
     static int bankPseudoCreditReqId;
     static int mixedCreditReqId;
 
+    /** V15 scenario headers/lines, named by what they exercise. */
+    static int directArtlTxn;
+    static int srvteaPreFyTxn;
+    static int srvteaPostFyTxn;
+    static int ideaPreFyTxn;
+    static int ideaPostFyTxn;
+    static int blankMobileTxn;
+    static int blankTvTxn;
+    static int knownDishtvTxn;
+    static int unknownDishtvTxn;
+    static int zeroAmountTxn;
+    static int alreadyBackfilledTxn;
+
     /** Matches V13-V19 by filename, however many of them exist as files today. */
     private static final Pattern CUTOVER_FILE = Pattern.compile("^V1[3-9]__.*\\.sql$");
 
@@ -112,7 +125,7 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("14"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("15"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
@@ -196,6 +209,66 @@ class CutoverMigrationTest {
             alreadyNewStyleTxn = insertHeader(s, "500.00", "500.00", "0.00", "2026-11-20 09:00:00");
             s.execute("INSERT INTO rc_txn_payment (TXN_ID, SEQ_NO, LINE_TYPE, AMOUNT, CRE_DTTM) "
                     + "VALUES (" + alreadyNewStyleTxn + ", 1, 'CASH', 500.00, '2026-11-20 09:00:00')");
+
+            // db/legacy-baseline.sql already seeds the real operator catalog
+            // (ARTL, BSNL, IDEA, RJIO, RNRL, VDFN, the SRVTE* codes, DISHTV,
+            // TATASKY, VIDCTV, AIRLTV, BIGTV) via rc_option_lookup_dtl, which
+            // V10 turns into rc_operator rows during phase 1 — the same as
+            // production. No manual seeding needed here.
+
+            // 9. DIRECT, plain operator: ARTL, any date.
+            directArtlTxn = insertHeader(s, "99.00", "99.00", "0.00", "2026-01-10 10:00:00");
+            insertDetail(s, directArtlTxn, "MOBL", "99.00", "ARTL", "9000000001");
+
+            // 10/11. SRVTEA -> ARTL, route split at the FY boundary (log §8.5).
+            srvteaPreFyTxn = insertHeader(s, "50.00", "50.00", "0.00", "2026-03-31 23:59:00");
+            insertDetail(s, srvteaPreFyTxn, "MOBL", "50.00", "SRVTEA", "9000000002");
+            srvteaPostFyTxn = insertHeader(s, "60.00", "60.00", "0.00", "2026-04-01 00:00:00");
+            insertDetail(s, srvteaPostFyTxn, "MOBL", "60.00", "SRVTEA", "9000000003");
+
+            // 12/13. IDEA -> VI only from the current FY (log §15.8); kept as
+            // typed before it.
+            ideaPreFyTxn = insertHeader(s, "70.00", "70.00", "0.00", "2025-12-01 10:00:00");
+            insertDetail(s, ideaPreFyTxn, "MOBL", "70.00", "IDEA", "9000000004");
+            ideaPostFyTxn = insertHeader(s, "80.00", "80.00", "0.00", "2026-05-01 10:00:00");
+            insertDetail(s, ideaPostFyTxn, "MOBL", "80.00", "IDEA", "9000000005");
+
+            // 14/15. Blank ref_company -> the UNKNOWN sentinel for the kind.
+            blankMobileTxn = insertHeader(s, "40.00", "40.00", "0.00", "2026-02-01 10:00:00");
+            insertDetail(s, blankMobileTxn, "MOBL", "40.00", " ", "9000000006");
+            blankTvTxn = insertHeader(s, "45.00", "45.00", "0.00", "2026-02-02 10:00:00");
+            insertDetail(s, blankTvTxn, "TV", "45.00", "", "9000000007");
+
+            // 16/17. DISHTV_NO resolved only when the number is a known
+            // connection — advisory, never fabricated (R3).
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('555000111', 'DISHTV', '9111111111', 'Known Connection')");
+            knownDishtvTxn = insertHeader(s, "250.00", "250.00", "0.00", "2026-02-03 10:00:00");
+            insertDetail(s, knownDishtvTxn, "TV", "250.00", "DISHTV", "555000111");
+            unknownDishtvTxn = insertHeader(s, "260.00", "260.00", "0.00", "2026-02-04 10:00:00");
+            insertDetail(s, unknownDishtvTxn, "TV", "260.00", "DISHTV", "999888777");
+
+            // 18. amount <= 0 must be excluded, never inserted (design-domain.md §4.4).
+            zeroAmountTxn = insertHeader(s, "0.00", "0.00", "0.00", "2026-02-05 10:00:00");
+            insertDetail(s, zeroAmountTxn, "MOBL", "0.00", "ARTL", "9000000008");
+
+            // 19. The coexistence guard: a (TXN_ID, SEQ_NO) the new counter
+            // already backfilled into rc_recharge itself.
+            alreadyBackfilledTxn = insertHeader(s, "310.00", "310.00", "0.00", "2026-11-21 10:00:00");
+            insertDetail(s, alreadyBackfilledTxn, "MOBL", "310.00", "ARTL", "9000000009");
+            int seqNo = (int) scalar(s, "SELECT SEQ_NO FROM rc_txn_details WHERE TXN_ID = "
+                    + alreadyBackfilledTxn);
+            s.execute("INSERT INTO rc_recharge (RECHARGE_KIND, OPERATOR_CODE, ROUTE_CODE, "
+                    + "TARGET_NUMBER, AMOUNT, RECHARGE_DTTM, STATUS_CODE, TXN_ID, SEQ_NO) "
+                    + "VALUES ('MOBILE', 'ARTL', 'DIRECT', 'ARTL', 310.00, '2026-11-21 10:00:00', "
+                    + "'COMPLETED', " + alreadyBackfilledTxn + ", " + seqNo + ")");
+        }
+    }
+
+    private static long scalar(Statement s, String sql) throws SQLException {
+        try (ResultSet rs = s.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
         }
     }
 
@@ -210,10 +283,18 @@ class CutoverMigrationTest {
         }
     }
 
+    /** The TXN_ID/CRDT scenarios: reference_no carries the credit-req pointer, ref_company is irrelevant. */
     private static void insertDetail(Statement s, int txnId, String flg, String amount, String refNo)
             throws SQLException {
         s.execute("INSERT INTO rc_txn_details (TXN_ID, txn_flg, amount, reference_no, ref_company) "
                 + "VALUES (" + txnId + ", '" + flg + "', " + amount + ", '" + refNo + "', ' ')");
+    }
+
+    /** The V15 scenarios: ref_company is the operator/route mapping key V15 reads. */
+    private static void insertDetail(Statement s, int txnId, String flg, String amount, String refCompany,
+            String referenceNo) throws SQLException {
+        s.execute("INSERT INTO rc_txn_details (TXN_ID, txn_flg, amount, reference_no, ref_company) "
+                + "VALUES (" + txnId + ", '" + flg + "', " + amount + ", '" + referenceNo + "', '" + refCompany + "')");
     }
 
     private static int insertCreditReq(Statement s, int custId, String amount, String dttm)
@@ -365,13 +446,12 @@ class CutoverMigrationTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("V14's gate passes against this seeded data, and lands at v14")
-    void v14GatePassed() {
+    @DisplayName("phase 2 applies exactly V13, V14, V15, out of order, on top of phase 1's chain")
+    void cutoverVersionsAppliedInOrder() {
         List<String> applied = strings("SELECT version FROM flyway_schema_history "
                 + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
                 + "ORDER BY installed_rank");
-        assertEquals(List.of("13", "14"), applied.subList(applied.size() - 2, applied.size()),
-                "phase 2 should apply exactly V13 then V14, out of order, on top of phase 1's chain");
+        assertEquals(List.of("13", "14", "15"), applied.subList(applied.size() - 3, applied.size()));
     }
 
     @Test
@@ -389,6 +469,67 @@ class CutoverMigrationTest {
     }
 
     // ------------------------------------------------------------------
+    // V15 — the backfill
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("a plain DIRECT operator backfills straight through")
+    void directOperatorBackfillsPlainly() {
+        assertEquals("ARTL", rechargeField(directArtlTxn, "OPERATOR_CODE"));
+        assertEquals("DIRECT", rechargeField(directArtlTxn, "ROUTE_CODE"));
+        assertEquals("MOBILE", rechargeField(directArtlTxn, "RECHARGE_KIND"));
+        assertEquals("COMPLETED", rechargeField(directArtlTxn, "STATUS_CODE"));
+    }
+
+    @Test
+    @DisplayName("SRVTEA maps to ARTL, with the route split at the FY boundary (log §8.5)")
+    void srvteSplitsRouteAtFyBoundary() {
+        assertEquals("ARTL", rechargeField(srvteaPreFyTxn, "OPERATOR_CODE"));
+        assertEquals("SARAVATE", rechargeField(srvteaPreFyTxn, "ROUTE_CODE"));
+        assertEquals("ARTL", rechargeField(srvteaPostFyTxn, "OPERATOR_CODE"));
+        assertEquals("A1TOPUP", rechargeField(srvteaPostFyTxn, "ROUTE_CODE"));
+    }
+
+    @Test
+    @DisplayName("IDEA only becomes VI from the current FY onward (log §15.8)")
+    void ideaBecomesViOnlyFromCurrentFy() {
+        assertEquals("IDEA", rechargeField(ideaPreFyTxn, "OPERATOR_CODE"));
+        assertEquals("DIRECT", rechargeField(ideaPreFyTxn, "ROUTE_CODE"));
+        assertEquals("VI", rechargeField(ideaPostFyTxn, "OPERATOR_CODE"));
+        assertEquals("DIRECT", rechargeField(ideaPostFyTxn, "ROUTE_CODE"));
+    }
+
+    @Test
+    @DisplayName("a blank ref_company becomes the UNKNOWN sentinel for its own kind")
+    void blankRefCompanyBecomesUnknownSentinel() {
+        assertEquals("MOBL_UNKNOWN", rechargeField(blankMobileTxn, "OPERATOR_CODE"));
+        assertEquals("TVOPR_UNKNOWN", rechargeField(blankTvTxn, "OPERATOR_CODE"));
+    }
+
+    @Test
+    @DisplayName("DISHTV_NO resolves only for a known connection, never fabricated (R3)")
+    void dishtvNoResolvedOnlyWhenKnown() {
+        assertEquals("555000111", rechargeField(knownDishtvTxn, "DISHTV_NO"));
+        assertEquals(null, rechargeField(unknownDishtvTxn, "DISHTV_NO"));
+    }
+
+    @Test
+    @DisplayName("a non-positive amount is excluded, never backfilled")
+    void nonPositiveAmountExcluded() {
+        assertEquals(0, count("SELECT COUNT(*) FROM rc_recharge WHERE TXN_ID = " + zeroAmountTxn));
+    }
+
+    @Test
+    @DisplayName("the coexistence guard never duplicates a row the new counter already backfilled")
+    void coexistenceGuardAppliesToRecharge() {
+        assertEquals(1, count("SELECT COUNT(*) FROM rc_recharge WHERE TXN_ID = " + alreadyBackfilledTxn));
+    }
+
+    private static String rechargeField(int txnId, String column) {
+        return string("SELECT " + column + " FROM rc_recharge WHERE TXN_ID = " + txnId);
+    }
+
+    // ------------------------------------------------------------------
     // Backups exist and are scoped correctly
     // ------------------------------------------------------------------
 
@@ -400,7 +541,10 @@ class CutoverMigrationTest {
         // Four CRDT detail rows were seeded (scenarios 2, 3, 4, 7); the
         // already-new-style header (8) never had one, by construction.
         assertEquals(4, count("SELECT COUNT(*) FROM rc_txn_details_crdt_bkp"));
-        assertEquals(8, count("SELECT COUNT(*) FROM rc_txn_header_tender_bkp"));
+        // rc_txn_header_tender_bkp backs up EVERY header, not just the ones
+        // with a CRDT line — one row per header seeded across all scenarios.
+        assertEquals(count("SELECT COUNT(*) FROM rc_txn_header"),
+                count("SELECT COUNT(*) FROM rc_txn_header_tender_bkp"));
     }
 
     // ------------------------------------------------------------------
