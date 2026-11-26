@@ -125,7 +125,7 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("15"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("16"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
@@ -446,12 +446,47 @@ class CutoverMigrationTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("phase 2 applies exactly V13, V14, V15, out of order, on top of phase 1's chain")
+    @DisplayName("phase 2 applies exactly V13-V16, out of order, on top of phase 1's chain")
     void cutoverVersionsAppliedInOrder() {
         List<String> applied = strings("SELECT version FROM flyway_schema_history "
                 + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
                 + "ORDER BY installed_rank");
-        assertEquals(List.of("13", "14", "15"), applied.subList(applied.size() - 3, applied.size()));
+        assertEquals(List.of("13", "14", "15", "16"), applied.subList(applied.size() - 4, applied.size()));
+    }
+
+    // ------------------------------------------------------------------
+    // V16 — gate 2, and the legacy codes retire
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("V16's gate passes, and SARAVATE retires while A1TOPUP's seed is untouched")
+    void v16RetiresSaravateOnly() {
+        assertEquals(0, count("SELECT COUNT(*) FROM ref_recharge_route "
+                + "WHERE CODE = 'SARAVATE' AND IS_ACTIVE = 1"));
+        assertTrue(exists("SELECT 1 FROM ref_recharge_route WHERE CODE = 'SARAVATE' AND RETIRED_ON IS NOT NULL"));
+        // A1TOPUP was already active from V9 (so V15 could FK it); V16 must
+        // not need to seed or re-seed it.
+        assertEquals(1, count("SELECT COUNT(*) FROM ref_recharge_route "
+                + "WHERE CODE = 'A1TOPUP' AND IS_ACTIVE = 1"));
+    }
+
+    @Test
+    @DisplayName("the legacy lookup's SRVTE* rows are switched off, never deleted")
+    void v16SwitchesOffLegacyLookupRows() {
+        assertEquals(0, count("SELECT COUNT(*) FROM rc_option_lookup_dtl "
+                + "WHERE rc_option LIKE 'SRVTE%' AND rc_opt_sw = 1"));
+        assertTrue(count("SELECT COUNT(*) FROM rc_option_lookup_dtl WHERE rc_option LIKE 'SRVTE%'") > 0,
+                "the rows must still exist, only switched off");
+    }
+
+    @Test
+    @DisplayName("V28, not V16, owns DEFAULT_ROUTE_CODE repointing — V16 must not touch it")
+    void v16DoesNotTouchDefaultRouteCode() {
+        // ARTL's only seeded rate in this test fixture is on DIRECT (there is
+        // no acc_commission_rate seeded here at all), so V28's repointing
+        // logic would not have moved it either way; this asserts V16 itself
+        // took no action on the column, which is the actual thing to guard.
+        assertEquals("DIRECT", string("SELECT DEFAULT_ROUTE_CODE FROM rc_operator WHERE OPERATOR_CODE = 'ARTL'"));
     }
 
     @Test
