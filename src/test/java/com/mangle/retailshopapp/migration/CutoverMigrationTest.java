@@ -125,7 +125,7 @@ class CutoverMigrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
-                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("17"))
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("18"))
                 .outOfOrder(true)
                 .load()
                 .migrate();
@@ -238,6 +238,28 @@ class CutoverMigrationTest {
             insertDetail(s, blankMobileTxn, "MOBL", "40.00", " ", "9000000006");
             blankTvTxn = insertHeader(s, "45.00", "45.00", "0.00", "2026-02-02 10:00:00");
             insertDetail(s, blankTvTxn, "TV", "45.00", "", "9000000007");
+
+            // V18 scenarios: ZINGTV repointed, the all-null row fixed, and
+            // CUST_ID backfilled only on an exact, unambiguous CONTACT_NUM
+            // match.
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('555000222', 'ZINGTV', '9222222222', 'Zing Row')");
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('121232', NULL, NULL, NULL)");
+            // CUST_ID 500 ('Real Customer', contact 9000000000) already
+            // exists from the V13 scenarios — an unambiguous match target.
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('555000333', 'DISHTV', '9000000000', 'Matches CUST_ID 500')");
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('555000444', 'DISHTV', '9444444444', 'No customer matches')");
+            // An ambiguous CONTACT_NUM: two customers sharing it must leave
+            // CUST_ID NULL rather than guess which one.
+            s.execute("INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM) "
+                    + "VALUES (600, 'First', 'Sharer', '9555555555')");
+            s.execute("INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM) "
+                    + "VALUES (601, 'Second', 'Sharer', '9555555555')");
+            s.execute("INSERT INTO rc_dishtv_dtls (DISHTV_NO, DISHTV_TYP, CONTACT_NUM, NAME) "
+                    + "VALUES ('555000555', 'DISHTV', '9555555555', 'Ambiguous contact')");
 
             // 16/17. DISHTV_NO resolved only when the number is a known
             // connection — advisory, never fabricated (R3).
@@ -446,12 +468,50 @@ class CutoverMigrationTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("phase 2 applies exactly V13-V17, out of order, on top of phase 1's chain")
+    @DisplayName("phase 2 applies exactly V13-V18, out of order, on top of phase 1's chain")
     void cutoverVersionsAppliedInOrder() {
         List<String> applied = strings("SELECT version FROM flyway_schema_history "
                 + "WHERE success = 1 AND type = 'SQL' AND version IS NOT NULL "
                 + "ORDER BY installed_rank");
-        assertEquals(List.of("13", "14", "15", "16", "17"), applied.subList(applied.size() - 5, applied.size()));
+        assertEquals(List.of("13", "14", "15", "16", "17", "18"),
+                applied.subList(applied.size() - 6, applied.size()));
+    }
+
+    // ------------------------------------------------------------------
+    // V18 — TV connection cleanup
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("ZINGTV repoints to DISHTV")
+    void v18RepointsZingtv() {
+        assertEquals("DISHTV", string("SELECT DISHTV_TYP FROM rc_dishtv_dtls WHERE DISHTV_NO = '555000222'"));
+    }
+
+    @Test
+    @DisplayName("the all-null row gets the TVOPR_UNKNOWN sentinel, nothing else guessed")
+    void v18FixesAllNullRow() {
+        assertEquals("TVOPR_UNKNOWN", string("SELECT DISHTV_TYP FROM rc_dishtv_dtls WHERE DISHTV_NO = '121232'"));
+        assertEquals(null, string("SELECT CONTACT_NUM FROM rc_dishtv_dtls WHERE DISHTV_NO = '121232'"));
+        assertEquals(null, string("SELECT NAME FROM rc_dishtv_dtls WHERE DISHTV_NO = '121232'"));
+    }
+
+    @Test
+    @DisplayName("CUST_ID backfills only on an exact, unambiguous CONTACT_NUM match")
+    void v18BackfillsCustIdOnlyWhenUnambiguous() {
+        assertEquals(500, (int) count("SELECT CUST_ID FROM rc_dishtv_dtls WHERE DISHTV_NO = '555000333'"));
+        assertEquals(null, string("SELECT CUST_ID FROM rc_dishtv_dtls WHERE DISHTV_NO = '555000444'"));
+        assertEquals(null, string("SELECT CUST_ID FROM rc_dishtv_dtls WHERE DISHTV_NO = '555000555'"),
+                "an ambiguous CONTACT_NUM shared by two customers must never guess");
+    }
+
+    @Test
+    @DisplayName("the operator FK, the customer FK and the three read-path indexes all exist")
+    void v18FksAndIndexesExist() {
+        assertTrue(fkExists("rc_dishtv_dtls", "fk_dishtv_typ"));
+        assertTrue(fkExists("rc_dishtv_dtls", "fk_dishtv_cust"));
+        assertTrue(indexExists("rc_dishtv_dtls", "idx_dishtv_contact"));
+        assertTrue(indexExists("rc_dishtv_dtls", "idx_dishtv_name"));
+        assertTrue(indexExists("rc_dishtv_dtls", "idx_dishtv_typ"));
     }
 
     // ------------------------------------------------------------------
