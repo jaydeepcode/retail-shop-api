@@ -50,3 +50,4 @@ replay_pid*
 config/*
 !config/*.example.sh
 local-dev/logs/
+local-dev/dumps/

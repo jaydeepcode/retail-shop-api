@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * recharge-technical-decisions.md §4/§9.4 describe the real data — unlike
  * {@code RechargeMigrationTest} and {@code RechargeCounterMigrationTest},
  * which assert structure only, V13's correctness is entirely about how it
- * reacts to the DATA it finds, so this test seeds eight scenarios by hand
+ * reacts to the DATA it finds, so this test seeds eleven scenarios by hand
  * and checks each one lands where design-domain.md §6.3 and log §9.4/§13.1
  * say it should.
  *
@@ -45,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * added as later gates land) applies on top.
  */
 @Testcontainers(disabledWithoutDocker = true)
-@DisplayName("V13 reacts correctly to eight hand-seeded legacy-data shapes")
+@DisplayName("V13 reacts correctly to eleven hand-seeded legacy-data shapes")
 class CutoverMigrationTest {
 
     @Container
@@ -55,8 +55,10 @@ class CutoverMigrationTest {
             .withCommand("--log-bin-trust-function-creators=1")
             .withInitScript("db/legacy-baseline.sql");
 
-    /** The eight scenario headers, captured by name once seeded so tests can refer to them. */
+    /** The eleven scenario headers, captured by name once seeded so tests can refer to them. */
     static int cashOnlyTxn;
+    static int cashWithChangeTxn;
+    static int negativeTotalTxn;
     static int crdtRealCustomerTxn;
     static int upiBankPseudoTxn;
     static int mixedCashAndCreditTxn;
@@ -64,6 +66,7 @@ class CutoverMigrationTest {
     static int tenderInconsistentTxn;
     static int unpairableNonCashTxn;
     static int alreadyNewStyleTxn;
+    static int liveUpiCoexistingTxn;
 
     static int realCustomerCreditReqId;
     static int bankPseudoCreditReqId;
@@ -124,7 +127,7 @@ class CutoverMigrationTest {
     }
 
     /**
-     * Eight headers, one per defect/behaviour class design-domain.md §6.3 and
+     * Eleven headers, one per defect/behaviour class design-domain.md §6.3 and
      * recharge-technical-decisions.md §4/§9.4 describe.
      */
     private static void seedLegacyData() throws SQLException {
@@ -138,6 +141,29 @@ class CutoverMigrationTest {
             // 1. CASH ONLY: a plain legacy header, fully paid in cash.
             cashOnlyTxn = insertHeader(s, "100.00", "100.00", "0.00", "2026-01-01 10:00:00");
             insertDetail(s, cashOnlyTxn, "BNW", "100.00", " ");
+
+            // 1b. CASH WITH CHANGE: amt_returned POSITIVE here means change
+            // handed back, not the negative-amt_returned credit/UPI marker —
+            // the same column, two different meanings (log §9.4). Total 99,
+            // tendered 100, 1 returned: the CASH line must land on 99, never
+            // on amt_tndred as-is. Missing exactly this shape is how the real
+            // bug shipped — every other scenario here uses amt_returned = 0
+            // or negative, so "amt_tndred minus the change" and "amt_tndred
+            // alone" agreed on all eight original cases and nowhere else.
+            cashWithChangeTxn = insertHeader(s, "99.00", "100.00", "1.00", "2026-01-01 10:30:00");
+            insertDetail(s, cashWithChangeTxn, "BNW", "99.00", " ");
+
+            // 1c. NEGATIVE TOTAL: a one-off legacy correction/reversal header
+            // — total and amt_tndred both negative, amt_returned = 0.
+            // Self-consistent under TENDER_IDENTITY (amt_tndred - amt_returned
+            // = txn_total_amt holds exactly) and not a credit/UPI marker
+            // either, so DETAIL_SUM/TENDER_IDENTITY/UNPAIRABLE_NONCASH all
+            // miss it — it needs its own baseline code, NEGATIVE_TOTAL,
+            // because ck_txnpay_amount CHECK (AMOUNT > 0) means no payment
+            // line can ever represent it. One real header out of 73,474 is
+            // shaped exactly like this.
+            negativeTotalTxn = insertHeader(s, "-60.00", "-60.00", "0.00", "2026-01-01 11:00:00");
+            insertDetail(s, negativeTotalTxn, "BNW", "-60.00", " ");
 
             // 2. CRDT TO A REAL CUSTOMER: non-cash portion pairs to a DBT row
             // for CUST_ID 500.
@@ -187,6 +213,21 @@ class CutoverMigrationTest {
             alreadyNewStyleTxn = insertHeader(s, "500.00", "500.00", "0.00", "2026-11-20 09:00:00");
             s.execute("INSERT INTO rc_txn_payment (TXN_ID, SEQ_NO, LINE_TYPE, AMOUNT, CRE_DTTM) "
                     + "VALUES (" + alreadyNewStyleTxn + ", 1, 'CASH', 500.00, '2026-11-20 09:00:00')");
+
+            // 8b. LIVE UPI, COEXISTING (V14's own coexistence gap): a live
+            // UPI sale the new counter already settled, same shape as #8 but
+            // LINE_TYPE='UPI' with CRE_REQ_ID NULL — which is how every live
+            // UPI tender looks (RechargeSettlementService never sets one;
+            // only CREDIT lines get one). No rc_txn_details CRDT row backs
+            // it, because the live counter never writes rc_txn_details for a
+            // tender at all. Found against the real restore: two real rows
+            // shaped exactly like this (one CRDT, one UPI, dated 2026-10-22)
+            // tripped V14 checks (3) and (3b), which counted every CRDT/UPI
+            // row in the table as a migration artifact with no way to tell
+            // this one apart from history.
+            liveUpiCoexistingTxn = insertHeader(s, "199.00", "0.00", "0.00", "2026-11-25 10:00:00");
+            s.execute("INSERT INTO rc_txn_payment (TXN_ID, SEQ_NO, LINE_TYPE, AMOUNT, CRE_DTTM) "
+                    + "VALUES (" + liveUpiCoexistingTxn + ", 1, 'UPI', 199.00, '2026-11-25 10:00:00')");
 
             // db/legacy-baseline.sql already seeds the real operator catalog
             // (ARTL, BSNL, IDEA, RJIO, RNRL, VDFN, the SRVTE* codes, DISHTV,
@@ -322,6 +363,47 @@ class CutoverMigrationTest {
                 string("SELECT LINE_TYPE FROM rc_txn_payment WHERE TXN_ID = " + cashOnlyTxn));
     }
 
+    /**
+     * ⚠ THE DEFECT THIS GUARDS: V13 used to take {@code amt_tndred} as the
+     * CASH line's amount unconditionally, which is the money HANDED OVER, not
+     * the money actually DUE — on a header with change given it included the
+     * change. Rehearsed against a copy of the real developer restore before
+     * ever running against 3306 (next-session-s6.md's circuit breaker):
+     * 44,559 of its headers had {@code amt_returned > 0}, overstating
+     * payments by ₹43,07,773 in aggregate. Revert the {@code GREATEST}
+     * subtraction in V13's CASH line and this fails on the amount.
+     */
+    @Test
+    @DisplayName("a cash header with change gets a CASH line net of the change, not amt_tndred as-is")
+    void cashWithChange() {
+        assertEquals(1,
+                count("SELECT COUNT(*) FROM rc_txn_payment WHERE TXN_ID = " + cashWithChangeTxn));
+        assertEquals(new BigDecimal("99.00"),
+                bigDecimal("SELECT AMOUNT FROM rc_txn_payment WHERE TXN_ID = " + cashWithChangeTxn));
+        assertEquals("CASH",
+                string("SELECT LINE_TYPE FROM rc_txn_payment WHERE TXN_ID = " + cashWithChangeTxn));
+    }
+
+    /**
+     * ⚠ NO PAYMENT LINE IS THE CORRECT OUTCOME, NOT A DEFECT TO CLOSE.
+     * {@code ck_txnpay_amount CHECK (AMOUNT > 0)} (V12) means a negative
+     * total can never be represented by a positive-magnitude tender line —
+     * a first attempt at fixing this widened V13's CASH-line filter and
+     * inserted -60.00, which violates that constraint outright. The correct
+     * fix is NEGATIVE_TOTAL in V13(a0): flag it, same as UNPAIRABLE_NONCASH,
+     * and have V14's PAYMENT_SUM tolerate exactly that baseline code. Found
+     * the same rehearsal run as {@link #cashWithChange}, against the real
+     * restore: one real header (of 73,474) is shaped exactly like this.
+     */
+    @Test
+    @DisplayName("a negative-total header gets no payment line, and is baselined instead")
+    void negativeTotal() {
+        assertEquals(0,
+                count("SELECT COUNT(*) FROM rc_txn_payment WHERE TXN_ID = " + negativeTotalTxn));
+        assertEquals(1, count("SELECT COUNT(*) FROM rc_migration_defect_baseline "
+                + "WHERE CHECK_CODE = 'NEGATIVE_TOTAL' AND TXN_ID = " + negativeTotalTxn));
+    }
+
     // ------------------------------------------------------------------
     // 2. CRDT to a real customer
     // ------------------------------------------------------------------
@@ -441,6 +523,29 @@ class CutoverMigrationTest {
                         + "the new write path already posted");
     }
 
+    /**
+     * ⚠ THE DEFECT THIS GUARDS: V14 checks (3) and (3b) counted EVERY
+     * CRDT/UPI row in {@code rc_txn_payment} as if it had to be a migration
+     * artifact — so a live UPI sale, which legitimately has no
+     * {@code CRE_REQ_ID}, read as "unresolved credit," and simply existing
+     * made the structural counts disagree with the legacy-only backup
+     * counts. The whole test class reaching this line already proves the
+     * fix (V14 is part of phase 2's migrate() above); this additionally
+     * confirms V13 left the live row itself untouched. Scope either count
+     * query back to the whole table and {@link #migrateAndSeedAndMigrate()}
+     * fails before any {@code @Test} here runs at all.
+     */
+    @Test
+    @DisplayName("a live, coexisting UPI line with no CRE_REQ_ID is not mistaken for an unresolved migration row")
+    void coexistenceGuardCoversLiveCrditUpiLinesToo() {
+        assertEquals(1,
+                count("SELECT COUNT(*) FROM rc_txn_payment WHERE TXN_ID = " + liveUpiCoexistingTxn));
+        assertEquals("UPI",
+                string("SELECT LINE_TYPE FROM rc_txn_payment WHERE TXN_ID = " + liveUpiCoexistingTxn));
+        assertEquals(0, count("SELECT COUNT(*) FROM rc_txn_payment WHERE TXN_ID = "
+                + liveUpiCoexistingTxn + " AND CRE_REQ_ID IS NOT NULL"));
+    }
+
     // ------------------------------------------------------------------
     // V14 — gate 1 passed, and the CHECK constraint is in place
     // ------------------------------------------------------------------
@@ -454,6 +559,28 @@ class CutoverMigrationTest {
                 + "ORDER BY installed_rank");
         assertEquals(List.of("13", "14", "15", "16", "17", "18", "19"),
                 applied.subList(applied.size() - 7, applied.size()));
+    }
+
+    /**
+     * ⚠ THE DEFECT THIS GUARDS: V15 reaches 'VI' five versions before V20
+     * creates it. This harness's phase 2 never runs V20 at all (capped at
+     * target "19"), which is exactly how this shipped undetected — against
+     * the developer restore (already at V30, V20 long since applied) and in
+     * every run of this test, V15 always found 'VI' already there or never
+     * needed it. Only a true from-scratch run starting below V13 — found
+     * rehearsing against a copy of the real production dump, which is
+     * genuinely at V8 — ever reaches V15 before V20 for the first time.
+     * This asserts the row V15 itself must now create (log §21): not that
+     * V20 ran (it didn't, in this harness), but that the FK target it needs
+     * is there regardless of which of the two gets there first.
+     */
+    @Test
+    @DisplayName("V15 creates the VI operator itself if V20 has not reached it yet")
+    void viOperatorExistsEvenWithoutV20() {
+        assertEquals(1, count("SELECT COUNT(*) FROM rc_operator "
+                + "WHERE OPERATOR_CODE = 'VI' AND IS_ACTIVE = TRUE AND RECHARGE_KIND = 'MOBILE'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM rc_option_lookup_dtl "
+                + "WHERE rc_option_type = 'MOBL' AND rc_option = 'VI'"));
     }
 
     // ------------------------------------------------------------------

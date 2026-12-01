@@ -73,6 +73,14 @@
 --     is not posted to the ledger at all (design-ledger.md L13).
 --   * V16 is still what repoints the A1Topup operators' DEFAULT_ROUTE_CODE. This
 --     migration leaves every operator on DIRECT, as V10 left them.
+--   * ⚠ SECTIONS 1-2 MAY FIND THE ROW ALREADY THERE. On a from-scratch run
+--     starting below V13 — production's actual state, not the developer
+--     restore's V30, found rehearsing the full chain — V15 reaches 'VI' five
+--     versions before this file does and creates it itself via the identical
+--     INSERT IGNORE / ON DUPLICATE KEY UPDATE below, so its own INSERT below
+--     is a no-op rather than a conflict. Convergent by construction, same
+--     shape as V13/V28's CRE_BY column; V15's own header names this file as
+--     the other half.
 --
 -- Idempotent throughout, following V9/V10.
 -- ============================================================================
