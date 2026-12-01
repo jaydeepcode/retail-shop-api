@@ -50,7 +50,9 @@ SET @failures = IF(@missing IS NULL, @failures, CONCAT(@failures, ' |DETAIL_SUM:
 -- is EXPECTED to fall short here (its non-cash portion got no line at all,
 -- "flag, never guess") — that is a recorded defect, not a migration bug, so
 -- it is excluded from this check specifically, the one deliberate exception
--- to "no baseline" in this gate.
+-- to "no baseline" in this gate. NEGATIVE_TOTAL is the same exception for the
+-- same reason: ck_txnpay_amount CHECK (AMOUNT > 0) means no payment line can
+-- ever balance a negative total, so (b) correctly inserts nothing for it.
 SET @missing = (
     SELECT GROUP_CONCAT(h.TXN_ID ORDER BY h.TXN_ID)
     FROM rc_txn_header h
@@ -58,7 +60,8 @@ SET @missing = (
                      WHERE p.TXN_ID = h.TXN_ID), 0) <> h.txn_total_amt
       AND NOT EXISTS (
           SELECT 1 FROM rc_migration_defect_baseline m
-           WHERE m.CHECK_CODE IN ('UNPAIRABLE_NONCASH', 'DETAIL_SUM', 'TENDER_IDENTITY')
+           WHERE m.CHECK_CODE IN ('UNPAIRABLE_NONCASH', 'DETAIL_SUM', 'TENDER_IDENTITY',
+                                   'NEGATIVE_TOTAL')
              AND m.TXN_ID = h.TXN_ID
       )
 );
@@ -76,17 +79,47 @@ SET @failures = IF(@missing IS NULL, @failures, CONCAT(@failures, ' |PAYMENT_SUM
 -- this one asserts the simpler, structural fact design-domain.md cares about
 -- here: every non-unpairable backed-up row produced exactly one CRDT-or-UPI
 -- line, and every CRE_REQ_ID on it resolves.
+--
+-- ⚠ SCOPED TO rc_txn_details_crdt_bkp, NOT rc_txn_header_tender_bkp — EVERY
+-- CRDT/UPI CHECK BELOW IS, AND MUST STAY THAT WAY. Found rehearsing this
+-- migration: the file's own header names the coexistence risk ("the new
+-- write paths... may already have written live rows into rc_txn_payment")
+-- and (b)+(c)'s INSERT already guards against touching those headers — but
+-- this verification file never applied the same guard to its own READS. A
+-- live UPI line the new counter wrote has no CRE_REQ_ID by design (only
+-- CREDIT lines get one, RechargeSettlementService.java) and a live CRDT line
+-- resolves to a REAL, LIVE rc_credit_req row rather than a migrated one —
+-- neither is a migration defect.
+--
+-- A FIRST ATTEMPT AT THIS FIX SCOPED TO rc_txn_header_tender_bkp INSTEAD, AND
+-- IT DID NOT WORK: that table is (a)'s snapshot of {@code SELECT TXN_ID, ...
+-- FROM rc_txn_header} with NO filter at all, so it backs up every header
+-- present the moment V13 runs — live, new-counter headers included, since
+-- they write into the exact same table. It does not distinguish origin.
+-- rc_txn_details_crdt_bkp does: only a legacy txn_flg='CRDT' row ever lands
+-- there, and the live counter never writes rc_txn_details at all for a
+-- tender (it goes straight to rc_txn_payment) — so "this TXN_ID has a row in
+-- rc_txn_details_crdt_bkp" is the one test that actually means "this
+-- CRDT/UPI line is a migration artifact, not alongside-S6 live data."
+-- Verified against the real restore: the two live rows this was found
+-- against (CRE_DTTM 2026-10-22, long after this file was written) both have
+-- no `rc_txn_details_crdt_bkp` row at all.
 SET @unresolved_credit = (
     SELECT GROUP_CONCAT(CONCAT(p.TXN_ID, '/', p.SEQ_NO) ORDER BY p.TXN_ID)
     FROM rc_txn_payment p
     WHERE p.LINE_TYPE IN ('CRDT', 'UPI')
+      AND EXISTS (SELECT 1 FROM rc_txn_details_crdt_bkp b WHERE b.TXN_ID = p.TXN_ID)
       AND (p.CRE_REQ_ID IS NULL
            OR NOT EXISTS (SELECT 1 FROM rc_credit_req cr WHERE cr.CRE_REQ_ID = p.CRE_REQ_ID))
 );
 SET @failures = IF(@unresolved_credit IS NULL, @failures,
                    CONCAT(@failures, ' |UNRESOLVED_CREDIT:', @unresolved_credit));
 
-SET @crdt_or_upi_lines = (SELECT COUNT(*) FROM rc_txn_payment WHERE LINE_TYPE IN ('CRDT', 'UPI'));
+SET @crdt_or_upi_lines = (
+    SELECT COUNT(*) FROM rc_txn_payment p
+     WHERE p.LINE_TYPE IN ('CRDT', 'UPI')
+       AND EXISTS (SELECT 1 FROM rc_txn_details_crdt_bkp b WHERE b.TXN_ID = p.TXN_ID)
+);
 SET @backed_up_non_unpairable = (
     SELECT COUNT(*) FROM rc_txn_details_crdt_bkp b
      WHERE NOT EXISTS (
@@ -102,10 +135,19 @@ SET @failures = IF(@crdt_or_upi_lines = @backed_up_non_unpairable, @failures,
 -- 3b. The derived UPI line count equals the bank-pseudo-customer DBT count
 --     (log §9.4 — against the live data, never a literal)
 -- ============================================================================
-SET @upi_lines = (SELECT COUNT(*) FROM rc_txn_payment WHERE LINE_TYPE = 'UPI');
+-- Same scoping as check (3), same reason, same corrected table: a live UPI
+-- sale from the new counter was never derived from a bank-pseudo-customer
+-- DBT row and was never going to be — it is not a migration artifact to
+-- begin with, and rc_txn_details_crdt_bkp is what actually says so.
+SET @upi_lines = (
+    SELECT COUNT(*) FROM rc_txn_payment p
+     WHERE p.LINE_TYPE = 'UPI'
+       AND EXISTS (SELECT 1 FROM rc_txn_details_crdt_bkp b WHERE b.TXN_ID = p.TXN_ID)
+);
 SET @bank_pseudo_dbt = (
     SELECT COUNT(*) FROM rc_txn_payment p
      WHERE p.LINE_TYPE = 'UPI'
+       AND EXISTS (SELECT 1 FROM rc_txn_details_crdt_bkp b WHERE b.TXN_ID = p.TXN_ID)
        AND p.CRE_REQ_ID IN (
            SELECT cr.CRE_REQ_ID FROM rc_credit_req cr
             WHERE cr.req_type = 'DBT' AND cr.CUST_ID IN (269, 323, 409)
@@ -121,18 +163,31 @@ SET @failures = IF(@upi_lines = @bank_pseudo_dbt, @failures,
 -- exclusion as check (2), for the same reason: a header already recorded as
 -- a pre-existing legacy defect is expected to carry that defect's
 -- consequences into this check too, and that is not a new bug to report.
+-- ⚠ THE GROUP BY MUST BE INSIDE ITS OWN DERIVED TABLE, NOT UNDER THE
+-- GROUP_CONCAT DIRECTLY. Found rehearsing this migration against a copy of
+-- the real restore: with more than one offending header the outer query
+-- returned one row PER header instead of one aggregated row, and
+-- `SET @mix_wrong = (SELECT ...)` on a multi-row result is MySQL error 1242
+-- ("Subquery returns more than 1 row") — the gate crashed instead of
+-- reporting, on real data, the one time it had more than one violation to
+-- name. Checks (1) and (2) above never hit this because GROUP_CONCAT there
+-- has no GROUP BY beside it at all; this is the only check in the file
+-- shaped that way.
 SET @mix_wrong = (
-    SELECT GROUP_CONCAT(h.TXN_ID ORDER BY h.TXN_ID)
-    FROM rc_txn_header h
-    JOIN rc_txn_payment p ON p.TXN_ID = h.TXN_ID
-    WHERE NOT EXISTS (
-        SELECT 1 FROM rc_migration_defect_baseline m
-         WHERE m.CHECK_CODE IN ('UNPAIRABLE_NONCASH', 'DETAIL_SUM', 'TENDER_IDENTITY')
-           AND m.TXN_ID = h.TXN_ID
-    )
-    GROUP BY h.TXN_ID, h.txn_total_amt
-    HAVING SUM(CASE WHEN p.LINE_TYPE IN ('CASH', 'UPI', 'CRDT') THEN p.AMOUNT ELSE 0 END)
-           <> MAX(h.txn_total_amt)
+    SELECT GROUP_CONCAT(bad.TXN_ID ORDER BY bad.TXN_ID)
+    FROM (
+        SELECT h.TXN_ID
+        FROM rc_txn_header h
+        JOIN rc_txn_payment p ON p.TXN_ID = h.TXN_ID
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rc_migration_defect_baseline m
+             WHERE m.CHECK_CODE IN ('UNPAIRABLE_NONCASH', 'DETAIL_SUM', 'TENDER_IDENTITY')
+               AND m.TXN_ID = h.TXN_ID
+        )
+        GROUP BY h.TXN_ID, h.txn_total_amt
+        HAVING SUM(CASE WHEN p.LINE_TYPE IN ('CASH', 'UPI', 'CRDT') THEN p.AMOUNT ELSE 0 END)
+               <> MAX(h.txn_total_amt)
+    ) bad
 );
 SET @failures = IF(@mix_wrong IS NULL, @failures, CONCAT(@failures, ' |LINE_MIX:', @mix_wrong));
 

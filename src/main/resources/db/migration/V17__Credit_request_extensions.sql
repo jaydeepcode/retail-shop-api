@@ -36,12 +36,26 @@ SELECT 'V17: extending the credit request table...' AS Status;
 -- Both net exactly ₹0.00, so they never surface in the credit book. Inserted
 -- with explicit CUST_ID values into an AUTO_INCREMENT column, which MySQL
 -- permits and simply advances the counter past them.
-INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM, STATUS_CODE)
-SELECT 191, 'Deleted', 'customer 191', '0', 'INACTIVE' FROM (SELECT 1) d
+--
+-- ⚠ CRE_DTTM IS SUPPLIED EXPLICITLY, NOT LEFT TO A DEFAULT — THERE ISN'T ONE.
+-- Found rehearsing this migration against a true from-scratch run on
+-- production's own dump: `db/legacy-baseline.sql`'s reconstruction of this
+-- table (same "a reconstruction" caveat V8's own checksum mismatch already
+-- carries) gives CRE_DTTM `DEFAULT CURRENT_TIMESTAMP`, which is why this
+-- INSERT never failed in CutoverMigrationTest or against the developer
+-- restore — on the restore, CUST_ID 191/311 already existed from an earlier
+-- run, so the WHERE NOT EXISTS guard made the INSERT a silent no-op every
+-- time, masking it completely. The real column is `NOT NULL` with no
+-- default at all (`DESCRIBE rs_cust_dtls` against the real dump). NOW()
+-- stands in for "whenever this migration runs," the same reasoning CURDATE()
+-- gets in V16/V20 for RETIRED_ON — these are placeholder rows with no real
+-- creation moment to record.
+INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM, STATUS_CODE, CRE_DTTM)
+SELECT 191, 'Deleted', 'customer 191', '0', 'INACTIVE', NOW() FROM (SELECT 1) d
 WHERE NOT EXISTS (SELECT 1 FROM rs_cust_dtls WHERE CUST_ID = 191);
 
-INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM, STATUS_CODE)
-SELECT 311, 'Deleted', 'customer 311', '0', 'INACTIVE' FROM (SELECT 1) d
+INSERT INTO rs_cust_dtls (CUST_ID, FIRST_NAME, LAST_NAME, CONTACT_NUM, STATUS_CODE, CRE_DTTM)
+SELECT 311, 'Deleted', 'customer 311', '0', 'INACTIVE', NOW() FROM (SELECT 1) d
 WHERE NOT EXISTS (SELECT 1 FROM rs_cust_dtls WHERE CUST_ID = 311);
 
 -- ============================================================================

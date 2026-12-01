@@ -114,6 +114,19 @@ WHERE @already_snapshotted = 0
                                AND h.TXN_DTTM + INTERVAL 2 SECOND
   );
 
+-- NEGATIVE_TOTAL: txn_total_amt < 0 — a one-off legacy reversal/correction
+-- header (found rehearsing this migration against a copy of the real
+-- restore: one of 73,474). ck_txnpay_amount CHECK (AMOUNT > 0) (V12) means
+-- no positive-magnitude tender line can ever represent it, so (b) below
+-- never inserts one for it — same "flag, never guess" treatment as
+-- UNPAIRABLE_NONCASH just above, and V14's PAYMENT_SUM check tolerates
+-- exactly this baseline code for exactly this reason.
+INSERT INTO rc_migration_defect_baseline (CHECK_CODE, TXN_ID)
+SELECT 'NEGATIVE_TOTAL', h.TXN_ID
+FROM rc_txn_header h
+WHERE @already_snapshotted = 0
+  AND h.txn_total_amt < 0;
+
 -- ============================================================================
 -- (a) Pre-image backups (design-domain.md §6.3's V13(a))
 -- ============================================================================
@@ -164,9 +177,37 @@ FROM (
            ROW_NUMBER() OVER (PARTITION BY u.TXN_ID ORDER BY u.sort_key) AS SEQ_NO
     FROM (
         -- The cash portion: one line per header where amt_tndred > 0.
+        --
+        -- ⚠ amt_tndred MINUS THE CHANGE, NOT amt_tndred ALONE. Found by
+        -- rehearsing this migration against a copy of the real restore
+        -- (next-session-s6.md's circuit breaker) before running it for real:
+        -- amt_tndred is what the customer HANDED OVER, and on an ordinary
+        -- cash sale with change (amt_returned > 0, the OTHER meaning that
+        -- column carries alongside the negative credit/UPI marker (d) reads
+        -- below) that includes money that went straight back to them. Taking
+        -- amt_tndred as-is overstated the CASH line by the change on every
+        -- such header — 44,559 of them against the restore, ₹43,07,773 in
+        -- aggregate. GREATEST(h.amt_returned, 0) is 0 on a negative-amt_returned
+        -- (credit/UPI) header, so this one expression is correct for both: the
+        -- TENDER_IDENTITY invariant (amt_tndred - amt_returned = txn_total_amt)
+        -- is exactly what this now computes.
+        --
+        -- ⚠ STAYS `> 0`, DOES NOT WIDEN TO `<> 0`. One real header (of
+        -- 73,474) carries a NEGATIVE amt_tndred/txn_total_amt with
+        -- amt_returned = 0 — self-consistent under TENDER_IDENTITY (so it
+        -- never lands in that baseline) and not a credit/UPI marker either.
+        -- A first attempt at this fix widened the filter to `<> 0` and
+        -- inserted -60.00 as the CASH amount, which does balance the header —
+        -- and violates `ck_txnpay_amount CHECK (AMOUNT > 0)` (V12), the same
+        -- constraint every live settlement line is held to
+        -- (`TenderPlan.of`: "A payment line must be more than zero"). There
+        -- is no valid positive-magnitude tender line for a negative-total
+        -- header, so this is NEGATIVE_TOTAL below, not a wider WHERE clause —
+        -- flag, never guess, the same principle UNPAIRABLE_NONCASH already
+        -- uses for the shape below it.
         SELECT h.TXN_ID,
                'CASH' AS LINE_TYPE,
-               h.amt_tndred AS AMOUNT,
+               (h.amt_tndred - GREATEST(h.amt_returned, 0)) AS AMOUNT,
                NULL AS REFERENCE_NO,
                NULL AS CRE_REQ_ID,
                h.TXN_DTTM AS CRE_DTTM,
