@@ -594,8 +594,8 @@ class RechargeHistoryServiceTest {
         @DisplayName("a connection search under two characters returns empty, not an error")
         void shortSearch() {
             // A staff member mid-keystroke has not made a mistake.
-            assertEquals(List.of(), entry.searchConnections("0", 20));
-            assertEquals(List.of(), entry.searchConnections(null, 20));
+            assertEquals(List.of(), entry.searchConnections("0", 20, false));
+            assertEquals(List.of(), entry.searchConnections(null, 20, false));
         }
     }
 

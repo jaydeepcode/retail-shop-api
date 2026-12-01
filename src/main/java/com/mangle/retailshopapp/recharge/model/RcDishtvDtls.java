@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.recharge.model;
 
+import java.time.LocalDate;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -43,4 +45,25 @@ public class RcDishtvDtls {
 
     @Column(name = "NAME", length = 45)
     private String name;
+
+    /** V36. Not yet usable by anything — a future, separate WhatsApp outreach
+     * project is the only intended reader. Free text, no format validation
+     * (next-session-tv-connections.md §20.9): the integration that would
+     * consume it does not exist yet, so validating now risks rejecting a
+     * number it would have accepted. */
+    @Column(name = "WHATSAPP_NUM", length = 45)
+    private String whatsappNum;
+
+    /** V36. Retire, never delete (§20.4) — same IS_ACTIVE/RETIRED_ON pattern
+     * already used by rc_operator and ref_recharge_route. */
+    @Column(name = "IS_ACTIVE", nullable = false)
+    private boolean active = true;
+
+    @Column(name = "RETIRED_ON")
+    private LocalDate retiredOn;
+
+    /** Free text, no enum (§20.13) — "expired"/"replaced"/"wrong entry" are
+     * examples staff might type, not a closed list to validate against. */
+    @Column(name = "RETIRED_REASON", length = 255)
+    private String retiredReason;
 }

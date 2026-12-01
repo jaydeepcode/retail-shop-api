@@ -17,6 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -32,11 +33,14 @@ import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
 import com.mangle.retailshopapp.recharge.domain.ServiceType;
 import com.mangle.retailshopapp.recharge.model.RcOperator;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
+import com.mangle.retailshopapp.recharge.model.request.AddTvConnectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.CreateCustomerRequest;
 import com.mangle.retailshopapp.recharge.model.request.CreditSettlementRequest;
+import com.mangle.retailshopapp.recharge.model.request.EditTvConnectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkCompleteRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkFailedRequest;
 import com.mangle.retailshopapp.recharge.model.request.RefundRechargeRequest;
+import com.mangle.retailshopapp.recharge.model.request.RetireTvConnectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.RetryRechargeRequest;
 import com.mangle.retailshopapp.recharge.model.request.SettleBasketRequest;
 import com.mangle.retailshopapp.recharge.model.response.CounterConfigResponse.OperatorConfig;
@@ -72,6 +76,7 @@ import com.mangle.retailshopapp.recharge.service.RechargeResponseMapper;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedRecharge;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedTender;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService;
+import com.mangle.retailshopapp.recharge.service.TvConnectionManagementService;
 import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.user.model.User;
 import com.mangle.retailshopapp.user.repo.UserRepository;
@@ -159,6 +164,7 @@ public class RechargeController {
     private final FinancialYears financialYears;
     private final UserRepository users;
     private final Clock clock;
+    private final TvConnectionManagementService tvConnections;
 
     public RechargeController(RechargeSettlementService settlement,
                               RechargeFulfilmentService fulfilment,
@@ -174,7 +180,8 @@ public class RechargeController {
                               RcTxnHeaderRepository headers,
                               FinancialYears financialYears,
                               UserRepository users,
-                              Clock clock) {
+                              Clock clock,
+                              TvConnectionManagementService tvConnections) {
         this.settlement = settlement;
         this.fulfilment = fulfilment;
         this.resolution = resolution;
@@ -190,6 +197,7 @@ public class RechargeController {
         this.financialYears = financialYears;
         this.users = users;
         this.clock = clock;
+        this.tvConnections = tvConnections;
     }
 
     // ------------------------------------------------------------------
@@ -594,14 +602,74 @@ public class RechargeController {
         return NumberHintResponse.from(entry.hintFor(serviceType, number.trim()));
     }
 
-    /** TV connection search by name, contact or connection number (#3). */
+    /**
+     * TV connection search by name, contact or connection number (#3).
+     *
+     * <p>{@code includeRetired} defaults to {@code false} when omitted — the
+     * param exists for the eventual standalone connections screen
+     * (next-session-tv-connections.md §2), not for the counter's own search.
+     */
     @GetMapping("/tv-connections")
-    public List<TvConnectionResponse> tvConnections(
+    public List<TvConnectionResponse> tvConnectionSearch(
             @RequestParam @Size(min = 2, max = 64) String query,
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit) {
-        return entry.searchConnections(query, limit).stream()
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue = "false") boolean includeRetired) {
+        return entry.searchConnections(query, limit, includeRetired).stream()
                 .map(TvConnectionResponse::from)
                 .toList();
+    }
+
+    /**
+     * Add a TV connection (next-session-tv-connections.md §2).
+     *
+     * <p>{@code dishtvNo} is the PRIMARY KEY and client-supplied, not
+     * auto-increment — a duplicate is a 409 carrying the EXISTING row, same
+     * pattern as #5's duplicate-mobile case ({@code design-api.md:274}), so
+     * staff can see what is already on file rather than a bare conflict.
+     */
+    @PostMapping("/tv-connections")
+    public ResponseEntity<TvConnectionResponse> addTvConnection(
+            @Valid @RequestBody AddTvConnectionRequest request) {
+        var existing = tvConnections.find(request.dishtvNo().trim());
+        if (existing.isPresent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(TvConnectionResponse.from(existing.get()));
+        }
+        var created = tvConnections.add(request);
+        return ResponseEntity
+                .created(URI.create("/recharge/tv-connections/" + created.getDishtvNo()))
+                .body(TvConnectionResponse.from(created));
+    }
+
+    /**
+     * Edit a connection's {@code contactNum}/{@code name}/{@code whatsappNum}
+     * (next-session-tv-connections.md §2). {@code dishtvNo} and
+     * {@code operatorCode} are immutable once a connection exists (§20.11) —
+     * {@link EditTvConnectionRequest} has no field for either.
+     */
+    @PutMapping("/tv-connections/{dishtvNo}")
+    public TvConnectionResponse editTvConnection(
+            @PathVariable String dishtvNo,
+            @Valid @RequestBody EditTvConnectionRequest request) {
+        return TvConnectionResponse.from(tvConnections.edit(dishtvNo, request));
+    }
+
+    /**
+     * Retire a connection (§20.4, §20.13). No hard delete anywhere — this is
+     * the only removal mechanism, matching the rest of the schema's
+     * append-only pattern.
+     *
+     * <p>Idempotent on an already-retired connection: a repeat call returns
+     * 200 with the existing retired state, the same convention as
+     * {@code /recharges/{id}/complete} and {@code /fail} for a repeat call
+     * that finds the target state already reached.
+     */
+    @PostMapping("/tv-connections/{dishtvNo}/retire")
+    public TvConnectionResponse retireTvConnection(
+            @PathVariable String dishtvNo,
+            @Valid @RequestBody(required = false) RetireTvConnectionRequest request) {
+        String reason = request == null ? null : request.reason();
+        return TvConnectionResponse.from(tvConnections.retire(dishtvNo, reason));
     }
 
     // ------------------------------------------------------------------
