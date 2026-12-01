@@ -22,10 +22,13 @@ public interface RcDishtvDtlsRepository extends JpaRepository<RcDishtvDtls, Stri
 
     @Query("""
             select d from RcDishtvDtls d
-             where d.dishtvNo like concat(:query, '%')
+             where (:includeRetired = true or d.active = true)
+               and (d.dishtvNo like concat(:query, '%')
                 or d.contactNum like concat('%', :query, '%')
-                or lower(d.name) like concat('%', lower(:query), '%')
+                or lower(d.name) like concat('%', lower(:query), '%'))
              order by d.name asc
             """)
-    List<RcDishtvDtls> search(@Param("query") String query, Pageable pageable);
+    List<RcDishtvDtls> search(@Param("query") String query,
+                              @Param("includeRetired") boolean includeRetired,
+                              Pageable pageable);
 }

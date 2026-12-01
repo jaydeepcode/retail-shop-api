@@ -92,6 +92,10 @@ public class CounterEntryService {
      * TV connection search by name, contact number or connection number
      * (§3.2 endpoint #3).
      *
+     * <p>{@code includeRetired} is for the standalone connections screen
+     * (next-session-tv-connections.md §2) — the counter's own search always
+     * passes {@code false}, since a retired box is not a thing to sell to.
+     *
      * <p>458 rows, and §12's over-engineering register is explicit that no index
      * or search engine is warranted for a table this size — a contains match over
      * 458 rows is faster than the round trip that carries it.
@@ -102,13 +106,13 @@ public class CounterEntryService {
      * at all — but a TV connection carries one by definition.
      */
     @Transactional(readOnly = true)
-    public List<RcDishtvDtls> searchConnections(String query, int limit) {
+    public List<RcDishtvDtls> searchConnections(String query, int limit, boolean includeRetired) {
         if (query == null || query.trim().length() < 2) {
             // §3.2 sets a two-character minimum. Returning empty rather than
             // throwing: a staff member mid-keystroke has not made a mistake.
             return List.of();
         }
-        return connections.search(query.trim(), PageRequest.of(0, limit));
+        return connections.search(query.trim(), includeRetired, PageRequest.of(0, limit));
     }
 
     /**
