@@ -29,6 +29,38 @@
 
 SELECT 'V15: backfilling rc_recharge from history...' AS Status;
 
+-- ============================================================================
+-- 0. Converge with V20 on the VI operator row, whichever of the two reaches
+--    it first
+-- ============================================================================
+-- ⚠ FOUND REHEARSING THE FULL CHAIN FROM A TRUE V8 START — PRODUCTION'S ACTUAL
+-- STATE, not the developer restore's V30. V20's own header explains why it
+-- assumed this problem could not occur: "V13-V19 are reserved cutover work...
+-- numbering this in that range would make it un-runnable without also running
+-- the cutover set" — i.e. V20 was written for a database where V13-19 are
+-- slotted in LATER, out of order, on top of V20-34 already being in place
+-- (exactly OWNER-GATE.md's documented sequence). On a from-scratch V8 start
+-- with no gate ever run, V15 reaches 'VI' below five versions before V20
+-- creates it, and fk_rech_operator refuses every post-merger IDEA/VDFN row
+-- outright (1452, 221 rows against production's own dump).
+--
+-- Same convergence shape V13 already uses for V28's CRE_BY column: whichever
+-- of V15/V20 runs first creates exactly what the other would have, so the
+-- second migration's own guard (V20's INSERT IGNORE / ON DUPLICATE KEY
+-- UPDATE, already idempotent) finds it already there and does nothing extra.
+-- V15 does NOT retire IDEA/VDFN here — that stays V20's call, in sequence;
+-- this only creates the FK target V15's own INSERT below needs to exist.
+INSERT IGNORE INTO rc_option_lookup_dtl
+    (rc_option_type, rc_option, rc_opt_descr, rc_opt_sw, rc_opt_sequence) VALUES
+    ('MOBL', 'VI', 'Vi', 0, 13);
+
+INSERT INTO rc_operator
+    (OPERATOR_CODE, RECHARGE_KIND, LOOKUP_TYPE, LOOKUP_CODE,
+     DISPLAY_NAME, DEFAULT_ROUTE_CODE, IS_ACTIVE, SORT_ORDER)
+VALUES
+    ('VI', 'MOBILE', 'MOBL', 'VI', 'Vi', 'DIRECT', TRUE, 3)
+ON DUPLICATE KEY UPDATE OPERATOR_CODE = rc_operator.OPERATOR_CODE;
+
 -- ⚠ Exactly 1 historical recharge line has amount <= 0 (design-domain.md
 -- §4.4) and ck_rech_amount CHECK (AMOUNT > 0) would reject it outright.
 -- Excluded and logged here rather than silently dropped — a visible row in

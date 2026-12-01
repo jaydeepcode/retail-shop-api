@@ -126,42 +126,59 @@ SET @failures = IF(@bad_operator = 0, @failures, CONCAT(@failures, ' |BAD_OPERAT
 -- correlated per row — ONLY_FULL_GROUP_BY (the server default) rejects a
 -- correlated subquery that references the ungrouped RECHARGE_DTTM/TXN_DTTM
 -- columns even when it is only used inside the subquery's own WHERE.
+--
+-- ⚠ THE UNION ITSELF MUST SIT INSIDE ITS OWN DERIVED TABLE, ONE ROW PER
+-- MISMATCH, WITH A SINGLE GROUP_CONCAT OUTSIDE IT — NOT ONE GROUP_CONCAT PER
+-- BRANCH. Found rehearsing this migration against a copy of the real
+-- restore: each branch below used to do its own GROUP_CONCAT (so each branch
+-- alone always returns exactly one row), but a plain `UNION` of two
+-- one-row results is TWO rows the moment both branches have something to
+-- report — a mismatched-but-present year in the first branch and a wholly
+-- missing year in the second, which real data (spanning years, not the
+-- unit tests' single hand-seeded shape) actually had at once. `SET
+-- @year_mismatch = (SELECT ...)` on a two-row result is the same MySQL
+-- error 1242 V14's LINE_MIX check had, same cause, same fix: collapse every
+-- offending row into one aggregate at the OUTSIDE of the union, not inside
+-- each branch of it.
 SET @year_mismatch = (
-    SELECT GROUP_CONCAT(CONCAT(COALESCE(got.fy, want.fy),
-                               ': got ', COALESCE(got.got_n, 0), '/', COALESCE(got.got_sum, 0),
-                               ' want ', COALESCE(want.want_n, 0), '/', COALESCE(want.want_sum, 0))
-                        ORDER BY COALESCE(got.fy, want.fy))
+    SELECT GROUP_CONCAT(m.line ORDER BY m.fy)
     FROM (
-        SELECT YEAR(DATE_SUB(r.RECHARGE_DTTM, INTERVAL 3 MONTH)) AS fy,
-               COUNT(*) AS got_n, SUM(r.AMOUNT) AS got_sum
-          FROM rc_recharge r
-         GROUP BY fy
-    ) got
-    LEFT JOIN (
-        SELECT YEAR(DATE_SUB(h.TXN_DTTM, INTERVAL 3 MONTH)) AS fy,
-               COUNT(*) AS want_n, SUM(d.amount) AS want_sum
-          FROM rc_txn_details d JOIN rc_txn_header h ON h.TXN_ID = d.TXN_ID
-         WHERE d.txn_flg IN ('MOBL', 'TV') AND d.amount > 0
-         GROUP BY fy
-    ) want ON want.fy = got.fy
-    WHERE COALESCE(got.got_n, 0) <> COALESCE(want.want_n, 0)
-       OR COALESCE(got.got_sum, 0) <> COALESCE(want.want_sum, 0)
+        SELECT COALESCE(got.fy, want.fy) AS fy,
+               CONCAT(COALESCE(got.fy, want.fy),
+                      ': got ', COALESCE(got.got_n, 0), '/', COALESCE(got.got_sum, 0),
+                      ' want ', COALESCE(want.want_n, 0), '/', COALESCE(want.want_sum, 0)) AS line
+        FROM (
+            SELECT YEAR(DATE_SUB(r.RECHARGE_DTTM, INTERVAL 3 MONTH)) AS fy,
+                   COUNT(*) AS got_n, SUM(r.AMOUNT) AS got_sum
+              FROM rc_recharge r
+             GROUP BY fy
+        ) got
+        LEFT JOIN (
+            SELECT YEAR(DATE_SUB(h.TXN_DTTM, INTERVAL 3 MONTH)) AS fy,
+                   COUNT(*) AS want_n, SUM(d.amount) AS want_sum
+              FROM rc_txn_details d JOIN rc_txn_header h ON h.TXN_ID = d.TXN_ID
+             WHERE d.txn_flg IN ('MOBL', 'TV') AND d.amount > 0
+             GROUP BY fy
+        ) want ON want.fy = got.fy
+        WHERE COALESCE(got.got_n, 0) <> COALESCE(want.want_n, 0)
+           OR COALESCE(got.got_sum, 0) <> COALESCE(want.want_sum, 0)
 
-    UNION
+        UNION ALL
 
-    SELECT GROUP_CONCAT(CONCAT(want2.fy, ': got 0/0 want ', want2.want_n, '/', want2.want_sum)
-                        ORDER BY want2.fy)
-    FROM (
-        SELECT YEAR(DATE_SUB(h.TXN_DTTM, INTERVAL 3 MONTH)) AS fy,
-               COUNT(*) AS want_n, SUM(d.amount) AS want_sum
-          FROM rc_txn_details d JOIN rc_txn_header h ON h.TXN_ID = d.TXN_ID
-         WHERE d.txn_flg IN ('MOBL', 'TV') AND d.amount > 0
-         GROUP BY fy
-    ) want2
-    WHERE NOT EXISTS (
-        SELECT 1 FROM rc_recharge r2
-         WHERE YEAR(DATE_SUB(r2.RECHARGE_DTTM, INTERVAL 3 MONTH)) = want2.fy
-    )
+        SELECT want2.fy AS fy,
+               CONCAT(want2.fy, ': got 0/0 want ', want2.want_n, '/', want2.want_sum) AS line
+        FROM (
+            SELECT YEAR(DATE_SUB(h.TXN_DTTM, INTERVAL 3 MONTH)) AS fy,
+                   COUNT(*) AS want_n, SUM(d.amount) AS want_sum
+              FROM rc_txn_details d JOIN rc_txn_header h ON h.TXN_ID = d.TXN_ID
+             WHERE d.txn_flg IN ('MOBL', 'TV') AND d.amount > 0
+             GROUP BY fy
+        ) want2
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rc_recharge r2
+             WHERE YEAR(DATE_SUB(r2.RECHARGE_DTTM, INTERVAL 3 MONTH)) = want2.fy
+        )
+    ) m
 );
 SET @failures = IF(@year_mismatch IS NULL, @failures, CONCAT(@failures, ' |YEAR_MISMATCH:', @year_mismatch));
 
