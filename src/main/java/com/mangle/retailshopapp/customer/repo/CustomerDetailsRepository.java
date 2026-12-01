@@ -21,9 +21,6 @@ public interface CustomerDetailsRepository extends JpaRepository<CustomerDetails
     @Query("select c from CustomerDetails c where (CONCAT(c.firstName, ' ', c.lastName) like %:customerName% OR c.firstName like %:customerName% OR c.lastName like %:customerName%) and c.custId in (select w.customerId from WaterPurchaseParty w)")
     List<CustomerDetails> findCustomersByName(@Param("customerName") String customerName);
 
-    @Query("select c from CustomerDetails c where (CONCAT(c.firstName, ' ', c.lastName) like %:bankName% OR c.firstName like %:bankName% OR c.lastName like %:bankName%)")
-    CustomerDetails findBankByName(@Param("bankName") String bankName);
-
     boolean existsByContactNum(String contactNum);
 
     @Query(value = """

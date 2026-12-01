@@ -65,6 +65,13 @@ and now V34, each time as its own recorded decision.)
 > out of the item table and V14 adds `CHECK (amt_returned >= 0)`, which breaks the legacy
 > app's next UPI write. Raising the cap is a deliberate act, never a side effect of adding a
 > migration file.
+>
+> ⚠ **Raising the cap alone will not be enough, when that day comes.** Verified while writing
+> V13-V19: once any migration above V12 is applied (V20 onward, already true here),
+> `out-of-order=false` permanently refuses to apply a lower-numbered one afterward, regardless
+> of the target — `"Detected resolved migration not applied to database: 13"`. That run needs
+> a one-time `out-of-order=true` override, reverted immediately after. See
+> `shop-backend/src/main/resources/db/migration/README.md`'s section on this.
 
 ### 4. Pre-flight
 

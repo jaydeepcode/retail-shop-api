@@ -25,7 +25,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.validation.annotation.Validated;
 
 import com.mangle.retailshopapp.apierror.DuplicateRetryException;
-import com.mangle.retailshopapp.credit.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.customer.model.CustomerDetails;
 import com.mangle.retailshopapp.recharge.domain.FinancialYear;
 import com.mangle.retailshopapp.recharge.domain.Outstanding;
@@ -34,6 +33,7 @@ import com.mangle.retailshopapp.recharge.domain.ServiceType;
 import com.mangle.retailshopapp.recharge.model.RcOperator;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
 import com.mangle.retailshopapp.recharge.model.request.CreateCustomerRequest;
+import com.mangle.retailshopapp.recharge.model.request.CreditSettlementRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkCompleteRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkFailedRequest;
 import com.mangle.retailshopapp.recharge.model.request.RefundRechargeRequest;
@@ -45,6 +45,7 @@ import com.mangle.retailshopapp.recharge.model.response.CounterConfigResponse;
 import com.mangle.retailshopapp.recharge.model.response.CreateCustomerRequestResult;
 import com.mangle.retailshopapp.recharge.model.response.CreditBookRowResponse;
 import com.mangle.retailshopapp.recharge.model.response.CreditCustomerResponse;
+import com.mangle.retailshopapp.recharge.model.response.CreditSettlementResponse;
 import com.mangle.retailshopapp.recharge.model.response.CreditStatementResponse;
 import com.mangle.retailshopapp.recharge.model.response.DaySummaryResponse;
 import com.mangle.retailshopapp.recharge.model.response.HistoryPageResponse;
@@ -59,6 +60,7 @@ import com.mangle.retailshopapp.recharge.model.response.TvConnectionResponse;
 import com.mangle.retailshopapp.recharge.repo.RechargeOpenItemsRepository;
 import com.mangle.retailshopapp.recharge.service.CounterEntryService;
 import com.mangle.retailshopapp.recharge.service.CreditLedgerService;
+import com.mangle.retailshopapp.recharge.service.CreditSettlementService;
 import com.mangle.retailshopapp.recharge.service.CustomerDirectoryService;
 import com.mangle.retailshopapp.recharge.service.FinancialYears;
 import com.mangle.retailshopapp.recharge.service.OperatorConfigService;
@@ -70,6 +72,7 @@ import com.mangle.retailshopapp.recharge.service.RechargeResponseMapper;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedRecharge;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedTender;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService;
+import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.user.model.User;
 import com.mangle.retailshopapp.user.repo.UserRepository;
 
@@ -147,6 +150,7 @@ public class RechargeController {
     private final CounterEntryService entry;
     private final RechargeHistoryService historyService;
     private final CreditLedgerService credit;
+    private final CreditSettlementService creditSettlements;
     private final OperatorConfigService config;
     private final CustomerDirectoryService customers;
     private final RechargeResponseMapper mapper;
@@ -162,6 +166,7 @@ public class RechargeController {
                               CounterEntryService entry,
                               RechargeHistoryService historyService,
                               CreditLedgerService credit,
+                              CreditSettlementService creditSettlements,
                               OperatorConfigService config,
                               CustomerDirectoryService customers,
                               RechargeResponseMapper mapper,
@@ -176,6 +181,7 @@ public class RechargeController {
         this.entry = entry;
         this.historyService = historyService;
         this.credit = credit;
+        this.creditSettlements = creditSettlements;
         this.config = config;
         this.customers = customers;
         this.mapper = mapper;
@@ -441,6 +447,53 @@ public class RechargeController {
         return CreditStatementResponse.from(customerId, customer.getCustomerName(),
                 customer.getContactNum(), credit.positionOf(customerId),
                 LocalDate.now(clock), config.creditWarningDays(), body);
+    }
+
+    // ------------------------------------------------------------------
+    // #16 — the credit screen's one write, ledger-first (next-session-s6.md step 10)
+    // ------------------------------------------------------------------
+
+    /**
+     * Records a payment against a customer's tab (#16).
+     *
+     * <p>⚠ ALLOCATES OVER LEDGER LEGS, NOT THE TALLY — design-api.md §3.2's
+     * original spec is superseded (design-ledger.md §6.3, implementation-plan.md
+     * §0.7). Oldest open {@code AR_*} account first, across the WHOLE
+     * cross-business tab, no picker; a surplus beyond every account credits
+     * {@code ADV_RECHARGE} rather than being refused (log §2.8, §14.8).
+     *
+     * <p>Same duplicate-key recovery shape as #6: the ordinary retry is caught
+     * by {@code CreditSettlementService.settle} itself before anything is
+     * written; this catch is only for two concurrent FIRST settlements racing
+     * on {@code uk_vch_idem}, where the loser's rolled-back transaction cannot
+     * see the winner's row.
+     */
+    @PostMapping("/credit/customers/{customerId}/settlements")
+    public ResponseEntity<CreditSettlementResponse> settleCreditTab(
+            @PathVariable int customerId,
+            @RequestHeader("Idempotency-Key")
+            @NotBlank(message = "an Idempotency-Key header is required: a customer may pay down "
+                    + "their tab more than once, so only the client can tell a retry from a "
+                    + "second real payment")
+            @Size(max = 80, message = "an Idempotency-Key is at most 80 characters")
+            String idempotencyKey,
+            @Valid @RequestBody CreditSettlementRequest request,
+            Principal principal) {
+
+        try {
+            CreditSettlementResponse settled = creditSettlements.settle(
+                    customerId, request, idempotencyKey, staffIdOf(principal));
+            return settled.replayed()
+                    ? ResponseEntity.status(HttpStatus.CONFLICT).body(settled)
+                    : ResponseEntity
+                            .created(URI.create("/vouchers/" + settled.voucher().voucherId()))
+                            .body(settled);
+
+        } catch (DataIntegrityViolationException e) {
+            return creditSettlements.replayed(customerId, idempotencyKey)
+                    .map(original -> ResponseEntity.status(HttpStatus.CONFLICT).body(original))
+                    .orElseThrow(() -> e);
+        }
     }
 
     // ------------------------------------------------------------------

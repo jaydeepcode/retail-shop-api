@@ -17,6 +17,7 @@ import com.mangle.retailshopapp.accounting.model.AccVoucherLine;
 import com.mangle.retailshopapp.accounting.repo.AccAccountRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
+import com.mangle.retailshopapp.recharge.service.CreditLedgerService;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.TenderPlan;
 import com.mangle.retailshopapp.ticket.domain.BookingMode;
@@ -28,12 +29,19 @@ import com.mangle.retailshopapp.ticket.model.TktBooking;
 import com.mangle.retailshopapp.ticket.repo.TktBookingRepository;
 
 /**
- * Booking a ticket — the one atomic write (design-ticket-booking.md §4).
+ * Booking a ticket — one atomic transaction (design-ticket-booking.md §4).
  *
  * <p><b>The insert and the posting are one transaction.</b> A booking row with
  * no voucher is money the ledger does not know about; a voucher with no booking
  * row is money from nowhere. Neither is recoverable by a retry, so neither is
  * allowed to exist.
+ *
+ * <p>⚠ A CREDIT LINE ALSO WRITES {@code rc_credit_req}, alongside its
+ * {@code AR_TICKET} ledger leg, for the same reason recharge's settle does both:
+ * the credit screen (#14/#15) reads only the tally, never the ledger. A ticket
+ * booking that posted the receivable without the mirror row was a real defect —
+ * the ledger agreed with itself but the one screen built to show debt could not
+ * see it. See the tally write just before {@code postings.post} below.
  *
  * <p>⚠ THE ORDER IS saveAndFlush THEN POST, and it is forced rather than chosen.
  * The idempotency key the ledger wants is
@@ -62,6 +70,7 @@ public class TicketBookingService {
     private final AccAccountRepository accounts;
     private final AccVoucherRepository vouchers;
     private final AccVoucherLineRepository voucherLines;
+    private final CreditLedgerService credit;
     private final Clock clock;
 
     public TicketBookingService(TktBookingRepository bookings,
@@ -69,12 +78,14 @@ public class TicketBookingService {
                                 AccAccountRepository accounts,
                                 AccVoucherRepository vouchers,
                                 AccVoucherLineRepository voucherLines,
+                                CreditLedgerService credit,
                                 Clock clock) {
         this.bookings = bookings;
         this.postings = postings;
         this.accounts = accounts;
         this.vouchers = vouchers;
         this.voucherLines = voucherLines;
+        this.credit = credit;
         this.clock = clock;
     }
 
@@ -155,6 +166,31 @@ public class TicketBookingService {
         // database — and it is also where a duplicate Idempotency-Key is refused,
         // by uk_tkt_idem, before any voucher is written.
         TktBooking saved = bookings.saveAndFlush(booking);
+
+        // --- Step 3.5: the credit tally, mirroring the AR_TICKET leg below. --
+        // ⚠ WITHOUT THIS ROW, A TICKET SOLD ON CREDIT WAS INVISIBLE TO THE
+        // CREDIT SCREEN. #14/#15 (CreditBookRepository) read ONLY rc_credit_req,
+        // never the ledger — so a booking's AR_TICKET receivable, with no
+        // rc_credit_req row alongside it, never reached the book or the
+        // statement. The same tally-first write RechargeSettlementService makes
+        // for its own CREDIT line (CreditLedgerService.extendCredit), made here
+        // for the same reason: one append-only row per charge is what both
+        // #14/#15 and the counter's own pre-sale "already owes" figure read.
+        //
+        // ⚠ txnId IS null HERE, NOT THE BOOKING ID — found by running the
+        // guard test against real MySQL. fk_credit_txn (V28) ties
+        // rc_credit_req.TXN_ID to rc_txn_header.TXN_ID specifically, which is
+        // recharge's own payment header; a ticket booking id is never a row
+        // there, and the insert 1452s if it is passed. The column is nullable
+        // for exactly this reason — a credit row need not come from a recharge
+        // payment — so a ticket's row is traceable only by its note, the same
+        // way the figure itself is already keyed by customer rather than by
+        // business (log §14.8).
+        if (tender.hasCredit()) {
+            var creditLine = tender.creditLine();
+            credit.extendCredit(creditLine.customerId(), creditLine.amount(), staffUserId,
+                    creditLine.note(), null, now);
+        }
 
         // --- Step 4: the voucher, in the same transaction. ------------------
         PostedVoucher posted = postings.post(saved, tender, now);

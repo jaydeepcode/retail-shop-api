@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.recharge.repo;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -58,6 +60,7 @@ class CreditBookRepositoryTest {
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
         registry.add("spring.flyway.target", () -> "29");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

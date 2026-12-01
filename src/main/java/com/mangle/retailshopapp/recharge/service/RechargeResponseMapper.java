@@ -11,7 +11,6 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.mangle.retailshopapp.credit.model.RcTxnHeader;
 import com.mangle.retailshopapp.customer.model.CustomerDetails;
 import com.mangle.retailshopapp.customer.repo.CustomerDetailsRepository;
 import com.mangle.retailshopapp.recharge.domain.FinancialYear;
@@ -30,6 +29,7 @@ import com.mangle.retailshopapp.recharge.model.response.SettlementLineResponse;
 import com.mangle.retailshopapp.recharge.model.response.TransactionResponse;
 import com.mangle.retailshopapp.recharge.repo.RcOperatorRepository;
 import com.mangle.retailshopapp.recharge.repo.RefRechargeRouteRepository;
+import com.mangle.retailshopapp.sales.model.RcTxnHeader;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 import com.mangle.retailshopapp.user.model.User;

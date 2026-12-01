@@ -80,7 +80,7 @@ class LedgerMigrationTest {
     static void migrate() {
         Flyway.configure()
                 .dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
-                .locations("classpath:db/migration")
+                .locations(PreCutoverMigrations.location())
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
                 // V13-V19 are cutover work, incompatible with the live legacy

@@ -1,12 +1,12 @@
-package com.mangle.retailshopapp.credit.service;
+package com.mangle.retailshopapp.sales.service;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import com.mangle.retailshopapp.credit.model.RcTxnDetail;
-import com.mangle.retailshopapp.credit.model.RcTxnHeader;
-import com.mangle.retailshopapp.credit.repo.RcTxnDetailRepository;
-import com.mangle.retailshopapp.credit.repo.RcTxnHeaderRepository;
+import com.mangle.retailshopapp.sales.model.RcTxnDetail;
+import com.mangle.retailshopapp.sales.model.RcTxnHeader;
+import com.mangle.retailshopapp.sales.repo.RcTxnDetailRepository;
+import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
 
 import java.util.List;
 

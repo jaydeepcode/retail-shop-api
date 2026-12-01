@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.recharge.service;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -77,6 +79,7 @@ class RechargeHistoryServiceTest {
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
         registry.add("spring.flyway.target", () -> "28");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 

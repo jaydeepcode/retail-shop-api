@@ -19,9 +19,7 @@ import com.mangle.retailshopapp.apierror.RefundModeNotAvailableException;
 import com.mangle.retailshopapp.apierror.UnsettledDifferenceException;
 import com.mangle.retailshopapp.apierror.UpiRequiresReferenceException;
 import com.mangle.retailshopapp.credit.model.RcCreditReq;
-import com.mangle.retailshopapp.credit.model.RcTxnHeader;
 import com.mangle.retailshopapp.credit.repo.RcCreditReqRepository;
-import com.mangle.retailshopapp.credit.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.recharge.domain.FailureResolution;
 import com.mangle.retailshopapp.recharge.domain.Outstanding;
 import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
@@ -32,6 +30,8 @@ import com.mangle.retailshopapp.recharge.model.RcTxnPayment;
 import com.mangle.retailshopapp.recharge.model.RcTxnPaymentId;
 import com.mangle.retailshopapp.recharge.repo.RcRechargeRepository;
 import com.mangle.retailshopapp.recharge.repo.RcTxnPaymentRepository;
+import com.mangle.retailshopapp.sales.model.RcTxnHeader;
+import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 
 /**

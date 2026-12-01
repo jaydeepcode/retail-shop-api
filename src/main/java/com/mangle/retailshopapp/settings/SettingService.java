@@ -1,10 +1,12 @@
 package com.mangle.retailshopapp.settings;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.mangle.retailshopapp.recharge.model.RcSetting;
@@ -181,5 +183,29 @@ public class SettingService {
     @Transactional(readOnly = true)
     public boolean isLedgerOpen() {
         return findString(LEDGER_OPENING_DATE).isPresent();
+    }
+
+    /**
+     * Writes {@code ledger.opening.date} as a byproduct of
+     * {@code POST /accounts/opening-balances} — never of its dry run, which is
+     * what keeps the absence test above meaningful. {@code MANDATORY} rather
+     * than a transaction of its own: this write belongs inside the SAME
+     * transaction as the opening journal, or a crash between the two would
+     * leave a posted voucher with {@link #isLedgerOpen()} still false (log
+     * §12).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void setLedgerOpeningDate(LocalDate date, Integer updatedBy) {
+        RcSetting setting = settings.findBySettingKey(LEDGER_OPENING_DATE).orElseGet(() -> {
+            RcSetting fresh = new RcSetting();
+            fresh.setSettingKey(LEDGER_OPENING_DATE);
+            fresh.setValueType("STRING");
+            fresh.setDescription("Written by POST /accounts/opening-balances; its absence is how "
+                    + "the system knows the ledger has not been opened yet (log §12)");
+            return fresh;
+        });
+        setting.setSettingValue(date.toString());
+        setting.setUpdatedBy(updatedBy);
+        settings.save(setting);
     }
 }

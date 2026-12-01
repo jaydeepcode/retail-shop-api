@@ -18,8 +18,34 @@ import com.mangle.retailshopapp.water.model.TripStatus;
 public interface CustomerTripLedgerRepository extends JpaRepository<CustomerTripLedger,Integer> {
     
     @Query("SELECT c FROM CustomerTripLedger c WHERE c.custId = :custId AND c.tripDateTime > "+
-    "COALESCE((SELECT MAX(sub.tripDateTime) FROM CustomerTripLedger sub WHERE sub.custId = :custId AND sub.balanceAmount = 0), '1970-01-01T00:00:00') ORDER BY c.tripDateTime DESC") 
+    "COALESCE((SELECT MAX(sub.tripDateTime) FROM CustomerTripLedger sub WHERE sub.custId = :custId AND sub.balanceAmount = 0), '1970-01-01T00:00:00') ORDER BY c.tripDateTime DESC")
     List<CustomerTripLedger> findLatestTransactionsAfterZeroBalance(@Param("custId") Integer customerId);
+
+    /**
+     * Every water customer's current standing — the opening-balance call's
+     * source for {@code AR_WATER} (log §13.2: the cache, not
+     * {@code SUM(credit) - SUM(deposit)}, because the two disagree for two
+     * customers and only the cache is what the ledger is made authoritative
+     * for going forward, FRD §8.5).
+     *
+     * <p>A native query because "the latest row per customer" is a correlated
+     * {@code MAX} this repository's other finders do not need to express in
+     * JPQL. {@code <> 0} excludes a settled customer, for the same
+     * {@code ck_line_nonzero} reason
+     * {@code com.mangle.retailshopapp.credit.repo.RcCreditReqRepository#netBalanceByCustomer}
+     * does.
+     *
+     * @return rows of {@code [CUST_ID, BALANCE_AMOUNT]}; positive means the
+     *         customer owes ({@code AR_WATER}), negative would mean an advance
+     *         ({@code ADV_WATER}) — design-ledger.md §7.2 measures none today,
+     *         so this is written to stay correct if that ever changes rather
+     *         than to assume it never will
+     */
+    @Query(value = "SELECT t.CUST_ID, t.BALANCE_AMOUNT FROM wt_purchase_details t "
+            + "WHERE t.TRIP_DATE_TIME = (SELECT MAX(t2.TRIP_DATE_TIME) FROM wt_purchase_details t2 "
+            + "                           WHERE t2.CUST_ID = t.CUST_ID) "
+            + "  AND t.BALANCE_AMOUNT <> 0", nativeQuery = true)
+    List<Object[]> latestNonZeroBalancePerCustomer();
     
     Page<CustomerTripLedger> findByCustId(int custId, Pageable pageable);
 

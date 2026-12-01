@@ -70,7 +70,7 @@ class SundryIncomeMigrationTest {
     static void migrate() {
         Flyway.configure()
                 .dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
-                .locations("classpath:db/migration")
+                .locations(PreCutoverMigrations.location())
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
                 // 34, matching spring.flyway.target. The cap moved 33 -> 34 with

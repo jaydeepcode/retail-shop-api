@@ -22,16 +22,20 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.mangle.retailshopapp.accounting.AccountDirectoryService;
 import com.mangle.retailshopapp.accounting.LedgerCloseService;
+import com.mangle.retailshopapp.accounting.OpeningBalanceService;
 import com.mangle.retailshopapp.accounting.UpiSettlementService;
+import com.mangle.retailshopapp.accounting.model.request.OpeningBalanceRequest;
 import com.mangle.retailshopapp.accounting.model.request.PoolCloseRequest;
 import com.mangle.retailshopapp.accounting.model.request.ReconciliationRequest;
 import com.mangle.retailshopapp.accounting.model.request.UpiSettlementRequest;
 import com.mangle.retailshopapp.accounting.model.response.AccountResponse;
 import com.mangle.retailshopapp.accounting.model.response.ClosePreviewResponse;
+import com.mangle.retailshopapp.accounting.model.response.OpeningBalancePreviewResponse;
 import com.mangle.retailshopapp.accounting.model.response.PoolCloseResponse;
 import com.mangle.retailshopapp.accounting.model.response.ReconciliationResponse;
 import com.mangle.retailshopapp.accounting.model.response.UpiPendingResponse;
 import com.mangle.retailshopapp.accounting.model.response.UpiSettlementResponse;
+import com.mangle.retailshopapp.accounting.model.response.VoucherResponse;
 import com.mangle.retailshopapp.user.model.User;
 import com.mangle.retailshopapp.user.repo.UserRepository;
 
@@ -81,15 +85,18 @@ public class AccountsController {
     private final LedgerCloseService closeService;
     private final AccountDirectoryService directory;
     private final UpiSettlementService upiSettlements;
+    private final OpeningBalanceService openingBalances;
     private final UserRepository users;
 
     public AccountsController(LedgerCloseService closeService,
                               AccountDirectoryService directory,
                               UpiSettlementService upiSettlements,
+                              OpeningBalanceService openingBalances,
                               UserRepository users) {
         this.closeService = closeService;
         this.directory = directory;
         this.upiSettlements = upiSettlements;
+        this.openingBalances = openingBalances;
         this.users = users;
     }
 
@@ -322,6 +329,54 @@ public class AccountsController {
 
         } catch (DataIntegrityViolationException e) {
             return closeService.replayedAccountClose(accountCode, request.reconDate())
+                    .map(original -> ResponseEntity.status(HttpStatus.CONFLICT).body(original))
+                    .orElseThrow(() -> e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // #18 — the go-live call
+    // ------------------------------------------------------------------
+
+    /**
+     * Posts the opening journal — or, with {@code ?dryRun=true}, previews it
+     * without writing anything (endpoint 18, design-ledger-api.md §1.5).
+     *
+     * <p>⚠ NO {@code Idempotency-Key} HEADER, same reasoning as the close
+     * endpoints: "open on {@code openingDate}" is true at most once ever, so
+     * the server derives {@code OPENING:<openingDate>} and
+     * {@code uk_vch_idem} is the guard.
+     *
+     * <p>Same 409-carrying-the-original replay shape as #2 and #4: a retried
+     * real post returns the original voucher rather than a second one. A dry
+     * run against an already-opened ledger is refused as a 422 instead — see
+     * {@link OpeningBalanceService#preview}.
+     */
+    @PostMapping("/opening-balances")
+    public ResponseEntity<?> openingBalances(
+            @RequestParam(defaultValue = "false") boolean dryRun,
+            @Valid @RequestBody OpeningBalanceRequest request,
+            Principal principal) {
+
+        if (dryRun) {
+            OpeningBalancePreviewResponse preview =
+                    openingBalances.preview(request, staffIdOf(principal));
+            return ResponseEntity.ok(preview);
+        }
+
+        try {
+            VoucherResponse posted = openingBalances.open(request, staffIdOf(principal));
+            return posted.replayed()
+                    ? ResponseEntity.status(HttpStatus.CONFLICT).body(posted)
+                    : ResponseEntity.status(HttpStatus.CREATED)
+                            .location(URI.create("/vouchers/" + posted.voucherId()))
+                            .body(posted);
+
+        } catch (DataIntegrityViolationException e) {
+            // Two concurrent first-posts: one lost uk_vch_idem and its
+            // transaction has rolled back, so the winner is only visible from
+            // a fresh one — same race recovery as #2, #4 and #6.
+            return openingBalances.replayed()
                     .map(original -> ResponseEntity.status(HttpStatus.CONFLICT).body(original))
                     .orElseThrow(() -> e);
         }

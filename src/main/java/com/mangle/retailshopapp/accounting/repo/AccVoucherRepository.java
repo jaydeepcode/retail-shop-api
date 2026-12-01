@@ -15,4 +15,21 @@ public interface AccVoucherRepository extends JpaRepository<AccVoucher, Long> {
      * unique index probe rather than a scan.
      */
     Optional<AccVoucher> findByIdempotencyKey(String idempotencyKey);
+
+    /**
+     * Whether the ledger has anything in it besides the opening journal
+     * (endpoint 18's 422, design-ledger-api.md §1.5): "the opening journal must
+     * be the ledger's first entry; posting it after trading has begun would
+     * double-count whatever came first."
+     */
+    boolean existsBySourceTypeNot(String sourceType);
+
+    /**
+     * The one {@code OPENING} voucher, if it exists (§1.5's 409). Ordered and
+     * taking the first rather than a bare {@code findBySourceType} returning
+     * {@code Optional}, so a defect that let a second one through fails a test
+     * on the extra row rather than throwing
+     * {@code IncorrectResultSizeDataAccessException} from this lookup instead.
+     */
+    Optional<AccVoucher> findFirstBySourceTypeOrderByVoucherId(String sourceType);
 }

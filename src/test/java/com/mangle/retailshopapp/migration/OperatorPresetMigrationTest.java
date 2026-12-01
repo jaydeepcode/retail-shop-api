@@ -68,7 +68,7 @@ class OperatorPresetMigrationTest {
     static void migrate() {
         Flyway.configure()
                 .dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
-                .locations("classpath:db/migration")
+                .locations(PreCutoverMigrations.location())
                 .baselineOnMigrate(true)
                 .baselineVersion("8")
                 // 30, matching spring.flyway.target. V13-V19 are still excluded

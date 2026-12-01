@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.ticket.service;
 
+import com.mangle.retailshopapp.migration.PreCutoverMigrations;
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -25,6 +27,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import com.mangle.retailshopapp.accounting.LedgerPostingService;
 import com.mangle.retailshopapp.apierror.CreditRequiresCustomerException;
 import com.mangle.retailshopapp.apierror.LinesDoNotSumException;
+import com.mangle.retailshopapp.recharge.service.CreditLedgerService;
+import com.mangle.retailshopapp.recharge.service.CustomerDirectoryService;
+import com.mangle.retailshopapp.settings.SettingService;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 import com.mangle.retailshopapp.ticket.domain.BookingMode;
@@ -53,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({TicketBookingService.class, TicketLedgerPostings.class, LedgerPostingService.class,
+        CreditLedgerService.class, CustomerDirectoryService.class, SettingService.class,
         TicketBookingServiceTest.FixedClock.class})
 @DisplayName("Booking a ticket, against MySQL")
 class TicketBookingServiceTest {
@@ -87,6 +93,7 @@ class TicketBookingServiceTest {
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
         registry.add("spring.flyway.target", () -> "33");
+        registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
 
@@ -173,6 +180,44 @@ class TicketBookingServiceTest {
                     null, null, aKey());
 
             assertEquals(customerId, booked.booking().getCustId());
+        }
+
+        /**
+         * ⚠ THE DEFECT THIS GUARDS: a ticket sold on credit posted its
+         * {@code AR_TICKET} receivable to the ledger with no {@code rc_credit_req}
+         * row alongside it. #14/#15 — the credit book and one person's
+         * statement — read ONLY {@code rc_credit_req}, never the ledger, so the
+         * debt was real but invisible to the one screen built to show it. Revert
+         * the {@code credit.extendCredit} call in {@code TicketBookingService}
+         * and this fails on the row count.
+         *
+         * <p>{@code TXN_ID} is asserted null, not the booking id — {@code
+         * fk_credit_txn} (V28) ties it to {@code rc_txn_header}, recharge's own
+         * header table, so a booking id there 1452s on insert. Found by running
+         * this test against real MySQL before the column was dropped from the
+         * call.
+         */
+        @Test
+        @DisplayName("a credit line also lands in rc_credit_req, which #14/#15 actually read")
+        void creditTallyMirrorsTheLedgerLeg() {
+            jdbc.update("INSERT INTO rs_cust_dtls (FIRST_NAME, LAST_NAME, CONTACT_NUM) "
+                    + "VALUES ('Vaishali', 'Jadhav', '9960448202')");
+            Integer customerId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Integer.class);
+
+            service.book(BookingMode.RAIL, 1, null, new BigDecimal("60.00"),
+                    null,
+                    List.of(new SettlementLine(SettlementMethod.CREDIT, new BigDecimal("60.00"),
+                            null, null, customerId, "Pune-Nagpur on credit")),
+                    null, null, aKey());
+
+            var row = jdbc.queryForMap(
+                    "SELECT REQ_TYPE, REQ_AMT, TXN_ID, NOTE FROM rc_credit_req WHERE CUST_ID = ?",
+                    customerId);
+            assertEquals("DBT", row.get("REQ_TYPE"));
+            // Negative, matching every historical DBT row (CreditLedgerService).
+            assertEquals(0, new BigDecimal("-60.00").compareTo((BigDecimal) row.get("REQ_AMT")));
+            assertNull(row.get("TXN_ID"));
+            assertEquals("Pune-Nagpur on credit", row.get("NOTE"));
         }
 
         @Test

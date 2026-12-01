@@ -14,8 +14,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.mangle.retailshopapp.apierror.PaymentNotFound;
-import com.mangle.retailshopapp.credit.model.RcTxnHeader;
-import com.mangle.retailshopapp.credit.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.recharge.domain.FinancialYear;
 import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
@@ -25,6 +23,8 @@ import com.mangle.retailshopapp.recharge.repo.RcRechargeRepository;
 import com.mangle.retailshopapp.recharge.repo.RcTxnPaymentRepository;
 import com.mangle.retailshopapp.recharge.repo.RechargeHistoryRepository;
 import com.mangle.retailshopapp.recharge.repo.RechargeOpenItemsRepository;
+import com.mangle.retailshopapp.sales.model.RcTxnHeader;
+import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 
 /**
