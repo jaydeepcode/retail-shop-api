@@ -513,28 +513,74 @@ class RechargeLedgerPostingsTest {
     }
 
     /**
-     * An UNSAVED recharge carrying an id, which is all the posting needs.
+     * A recharge carrying an id that is now real in {@code rc_recharge} —
+     * NOT a full operational write.
      *
-     * <p>Deliberately not persisted: {@code rc_recharge} foreign-keys
-     * {@code rc_txn_details}, so a saved row would need a basket and an item line
-     * per test, and this class is testing the VOUCHER rather than the operational
-     * write. The settle path that creates both is covered by the settlement
-     * service's own test.
+     * <p>⚠ UPGRADED FROM FULLY UNSAVED, AND HAD TO BE. This used to return a
+     * transient object only, on the reasoning that {@code rc_recharge}
+     * foreign-keys {@code rc_txn_details} and a saved row would need a basket
+     * and an item line per test. That stayed true right up until
+     * {@code RechargeLedgerPostings.postCompletion} started writing a
+     * {@code SALE} row to {@code acc_float_movement}, whose own
+     * {@code fk_fmov_recharge} foreign-keys {@code rc_recharge} — found by this
+     * suite failing with a foreign-key violation the moment that write shipped,
+     * not by inspection. The fix persists the minimum {@code rc_txn_header} /
+     * {@code rc_txn_details} / {@code rc_recharge} chain that FK needs, still far
+     * short of a real basket — the settlement service's own test remains the one
+     * that exercises that path.
      */
-    private static RcRecharge recharge(ServiceType kind, String operator, String route,
-                                       String amount, String surcharge) {
+    private RcRecharge recharge(ServiceType kind, String operator, String route,
+                                String amount, String surcharge) {
+        BigDecimal amt = new BigDecimal(amount);
+
+        em.createNativeQuery("INSERT INTO rc_txn_header "
+                        + "(TXN_DTTM, txn_total_amt, amt_tndred, amt_returned) "
+                        + "VALUES (:dttm, :amt, :amt, 0)")
+                .setParameter("dttm", WHEN)
+                .setParameter("amt", amt)
+                .executeUpdate();
+        em.flush();
+        int txnId = ((Number) em.createNativeQuery("SELECT LAST_INSERT_ID()").getSingleResult())
+                .intValue();
+
+        em.createNativeQuery("INSERT INTO rc_txn_details (TXN_ID, txn_flg, amount) "
+                        + "VALUES (:t, :flg, :amt)")
+                .setParameter("t", txnId)
+                .setParameter("flg", kind == ServiceType.TV ? "TV" : "MOBL")
+                .setParameter("amt", amt)
+                .executeUpdate();
+        em.flush();
+        int seqNo = ((Number) em.createNativeQuery("SELECT LAST_INSERT_ID()").getSingleResult())
+                .intValue();
+
+        int rechargeId = NEXT_ID++;
+        em.createNativeQuery("INSERT INTO rc_recharge (RECHARGE_ID, RECHARGE_KIND, OPERATOR_CODE, "
+                        + "ROUTE_CODE, TARGET_NUMBER, AMOUNT, RECHARGE_DTTM, STATUS_CODE, TXN_ID, SEQ_NO) "
+                        + "VALUES (:id, :kind, :op, :route, '9000000002', :amt, :dttm, "
+                        + "'AWAITING_RECHARGE', :t, :s)")
+                .setParameter("id", rechargeId)
+                .setParameter("kind", kind.name())
+                .setParameter("op", operator)
+                .setParameter("route", route)
+                .setParameter("amt", amt)
+                .setParameter("dttm", WHEN)
+                .setParameter("t", txnId)
+                .setParameter("s", seqNo)
+                .executeUpdate();
+        em.flush();
+
         RcRecharge r = new RcRecharge();
-        r.setRechargeId(NEXT_ID++);
+        r.setRechargeId(rechargeId);
         r.setRechargeKind(kind);
         r.setOperatorCode(operator);
         r.setRouteCode(route);
         r.setTargetNumber("9000000002");
-        r.setAmount(new BigDecimal(amount));
+        r.setAmount(amt);
         r.setSurcharge(new BigDecimal(surcharge));
         r.setRechargeDttm(WHEN);
         r.setStatusCode(RechargeStatus.AWAITING_RECHARGE);
-        r.setTxnId(73482);
-        r.setSeqNo(1);
+        r.setTxnId(txnId);
+        r.setSeqNo(seqNo);
         r.setCreDttm(WHEN);
         return r;
     }

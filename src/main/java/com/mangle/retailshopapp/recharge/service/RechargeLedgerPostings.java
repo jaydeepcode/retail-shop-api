@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
@@ -15,9 +16,12 @@ import com.mangle.retailshopapp.accounting.LedgerPostingService;
 import com.mangle.retailshopapp.accounting.PostedVoucher;
 import com.mangle.retailshopapp.accounting.VoucherDraft;
 import com.mangle.retailshopapp.accounting.VoucherLeg;
+import com.mangle.retailshopapp.accounting.model.AccAccount;
+import com.mangle.retailshopapp.accounting.model.AccFloatMovement;
 import com.mangle.retailshopapp.accounting.model.AccVoucher;
 import com.mangle.retailshopapp.accounting.model.AccVoucherLine;
 import com.mangle.retailshopapp.accounting.repo.AccAccountRepository;
+import com.mangle.retailshopapp.accounting.repo.AccFloatMovementRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
 import com.mangle.retailshopapp.apierror.FloatAccountNotDerivableException;
@@ -95,33 +99,44 @@ public class RechargeLedgerPostings {
     private static final String SOURCE_CORRECTION = "CORRECTION";
     private static final String SOURCE_REFUND = "REFUND";
 
+    /** {@code ref_float_movement_type}: 'Float consumed by a recharge' (V21:199). */
+    private static final String MOVEMENT_SALE = "SALE";
+
+    /** {@code ref_float_movement_type}: 'Float returned by a failed or voided recharge' (V21:200). */
+    private static final String MOVEMENT_REVERSAL = "REVERSAL";
+
+    /** {@code ref_float_pattern}: bonus face value on top-up (FRD §7.2.1, V21:193). */
+    private static final String BONUS_TOPUP = "BONUS_TOPUP";
+
     /**
-     * {@code WA = 1.0} for every wallet the shop holds.
+     * {@code WA = 1.0} for a {@code TXN_RATE} wallet (A1Topup, the only one left).
      *
-     * <p>All four are FRD §7.2 pattern 2 — pay ₹X receive ₹X — so cost equals
-     * face (log §2.4, §8.0). §3.5 says the weighted-average machinery is DORMANT,
-     * NOT DEAD: it must not be deleted and must not be presented as day-one work.
-     * Reading it from {@code acc_float_movement} would be the general form; with
-     * every pattern at parity that query can only ever return 1.0, and a divide
-     * over an empty movement table returns null, so the constant is both correct
-     * and safer today. The hook for pattern 1 is {@link FloatConsumption#of}.
+     * <p>Pay ₹X receive ₹X, so cost equals face and the ratio is exactly 1.0 —
+     * reading it from {@code acc_float_movement} would return the same number,
+     * so the constant is simpler for the one wallet where the ratio can never
+     * move. {@code FLOAT_ARTL}/{@code FLOAT_VI}/{@code FLOAT_RJIO} are
+     * {@code BONUS_TOPUP} as of V37 (log §18/§19) and read the live ratio instead
+     * — see {@link #consumptionFor}.
      */
     private static final BigDecimal WA_AT_PARITY = BigDecimal.ONE.setScale(8);
 
     private final LedgerPostingService ledger;
     private final AccCommissionRateRepository rates;
     private final AccAccountRepository accounts;
+    private final AccFloatMovementRepository floatMovements;
     private final AccVoucherRepository vouchers;
     private final AccVoucherLineRepository lines;
 
     public RechargeLedgerPostings(LedgerPostingService ledger,
                                   AccCommissionRateRepository rates,
                                   AccAccountRepository accounts,
+                                  AccFloatMovementRepository floatMovements,
                                   AccVoucherRepository vouchers,
                                   AccVoucherLineRepository lines) {
         this.ledger = ledger;
         this.rates = rates;
         this.accounts = accounts;
+        this.floatMovements = floatMovements;
         this.vouchers = vouchers;
         this.lines = lines;
     }
@@ -221,13 +236,15 @@ public class RechargeLedgerPostings {
         // means the route has no derivation at all (SARAVATE); a missing account
         // means the derivation named a wallet nobody holds, which is what a
         // DIRECT pairing does for BSNL or any TV operator.
-        if (floatAccount == null
-                || accounts.findByAccountCodeIn(List.of(floatAccount)).isEmpty()) {
+        List<AccAccount> wallets = floatAccount == null
+                ? List.of() : accounts.findByAccountCodeIn(List.of(floatAccount));
+        if (wallets.isEmpty()) {
             throw new FloatAccountNotDerivableException(
                     recharge.getOperatorCode(), route.getCode(), floatAccount);
         }
 
-        FloatConsumption consumption = consumptionFor(recharge, operator, route);
+        ConsumptionAndRate consumed = computeConsumption(recharge, operator, route, wallets.get(0));
+        FloatConsumption consumption = consumed.consumption();
 
         List<VoucherLeg> legs = new ArrayList<>();
 
@@ -235,10 +252,15 @@ public class RechargeLedgerPostings {
         // included: that is what stage one put into RCHG_PENDING for it.
         legs.add(VoucherLeg.debit(RCHG_PENDING, recharge.lineTotal()));
 
-        // Cr the float by the FACE the portal will debit — A x (1 - r) — not by
-        // the amount collected. This is the leg that reconciles against the
-        // operator portal rupee for rupee.
-        legs.add(VoucherLeg.credit(floatAccount, consumption.faceConsumed()));
+        // Cr the float by the COST consumed, not the face the portal will debit
+        // (design-ledger.md §3.1: the GL carries cost basis, face value lives
+        // only in acc_float_movement/acc_float_batch). For a TXN_RATE wallet
+        // WA = 1 so costConsumed == faceConsumed and this was indistinguishable
+        // from crediting face; for a BONUS_TOPUP wallet the two diverge and
+        // crediting faceConsumed here would overstate the float leg by the
+        // unrecognised commission, breaking voucher balance (collected =
+        // costConsumed + commission, never faceConsumed + commission).
+        legs.add(VoucherLeg.credit(floatAccount, consumption.costConsumed()));
 
         // Cr commission BY SUBTRACTION. Computing A x r separately is what puts a
         // plug figure in the voucher and stops it balancing to the paisa.
@@ -291,7 +313,31 @@ public class RechargeLedgerPostings {
                 staffUserId,
                 legs);
 
-        return ledger.post(draft);
+        PostedVoucher posted = ledger.post(draft);
+
+        // ⚠ GUARDED ON replayed(). A completion retried under the same
+        // idempotency key must write nothing a second time — ledger.post already
+        // refuses to re-insert the voucher, but acc_float_movement has no unique
+        // constraint of its own to catch a second SALE row the way uk_fbatch_voucher
+        // catches a second TOPUP batch (ManualVoucherService's own comment on why
+        // that check has to be explicit here too).
+        if (!posted.replayed()) {
+            AccFloatMovement movement = new AccFloatMovement();
+            movement.setAccountCode(floatAccount);
+            movement.setMovementType(MOVEMENT_SALE);
+            // Signed, and negative on a sale: face and cost both fall.
+            movement.setFaceDelta(consumption.faceConsumed().negate());
+            movement.setCostDelta(consumption.costConsumed().negate());
+            movement.setBatchId(null);
+            movement.setVoucherId(posted.voucherId());
+            movement.setRechargeId(recharge.getRechargeId());
+            movement.setAppliedWa(consumption.weightedAverageCost());
+            movement.setAppliedRateId(consumed.appliedRateId());
+            movement.setMovedAt(when);
+            floatMovements.saveAndFlush(movement);
+        }
+
+        return posted;
     }
 
     /**
@@ -375,7 +421,33 @@ public class RechargeLedgerPostings {
                 staffUserId,
                 mirrored);
 
-        return ledger.post(draft);
+        PostedVoucher posted = ledger.post(draft);
+
+        // Mirror the SALE movement the same way the GL legs above are mirrored
+        // — not recomputed, so a WA that has moved on since does not change what
+        // this reversal gives back. Empty when the completion predates this
+        // write existing at all (a historical recharge, from before V37): there
+        // is nothing recorded to take back, which is not an error.
+        if (!posted.replayed()) {
+            floatMovements.findByRechargeIdAndMovementType(recharge.getRechargeId(), MOVEMENT_SALE)
+                    .ifPresent(sale -> {
+                        AccFloatMovement reversal = new AccFloatMovement();
+                        reversal.setAccountCode(sale.getAccountCode());
+                        reversal.setMovementType(MOVEMENT_REVERSAL);
+                        reversal.setFaceDelta(sale.getFaceDelta().negate());
+                        reversal.setCostDelta(sale.getCostDelta().negate());
+                        reversal.setBatchId(null);
+                        reversal.setVoucherId(posted.voucherId());
+                        reversal.setRechargeId(recharge.getRechargeId());
+                        reversal.setAppliedWa(sale.getAppliedWa());
+                        reversal.setAppliedRateId(sale.getAppliedRateId());
+                        reversal.setMovedAt(when);
+                        reversal.setNote("Reversal of movement " + sale.getMovementId());
+                        floatMovements.saveAndFlush(reversal);
+                    });
+        }
+
+        return posted;
     }
 
     /**
@@ -542,13 +614,34 @@ public class RechargeLedgerPostings {
      * The rate lookup and the arithmetic, exposed so the counter can show what a
      * completion WILL post before it posts it.
      *
+     * @param wallet the float account this recharge draws on, so its
+     *               {@code FLOAT_PATTERN} decides whether {@code r} and
+     *               {@code WA} come from the rate table or from
+     *               {@code acc_float_movement} (design-ledger.md §3.3, log
+     *               §18/§19)
      * @throws NoCommissionRateException 422 with the operator's display name, so
      *         the counter can show "Airtel has no commission rate on file — add
-     *         one to complete"
+     *         one to complete". Still required for a {@code BONUS_TOPUP} wallet
+     *         even though its rate is forced to zero below — a missing row there
+     *         is as much a config hole as for any other operator.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public FloatConsumption consumptionFor(RcRecharge recharge, RcOperator operator,
-                                           RefRechargeRoute route) {
+                                           RefRechargeRoute route, AccAccount wallet) {
+        return computeConsumption(recharge, operator, route, wallet).consumption();
+    }
+
+    /**
+     * One rate lookup feeding two callers: {@link #consumptionFor} (the public,
+     * preview-facing form) and {@link #postCompletion} (which also needs
+     * {@code appliedRateId} for the {@code acc_float_movement} row). Kept as one
+     * query rather than two so they cannot drift on which row they used.
+     */
+    private record ConsumptionAndRate(FloatConsumption consumption, Long appliedRateId) {
+    }
+
+    private ConsumptionAndRate computeConsumption(RcRecharge recharge, RcOperator operator,
+                                                   RefRechargeRoute route, AccAccount wallet) {
         // :rechargeDate, not today. §4.2: a recharge entered a day late must use
         // the rate that applied on the day it HAPPENED.
         LocalDate asOf = recharge.getRechargeDttm().toLocalDate();
@@ -562,11 +655,32 @@ public class RechargeLedgerPostings {
                     recharge.getOperatorCode(), route.getCode());
         }
 
+        BigDecimal rate;
+        BigDecimal weightedAverageCost;
+        Long appliedRateId;
+        if (BONUS_TOPUP.equals(wallet.getFloatPattern())) {
+            // §3.3: the operator's margin is already embedded in the face/cost
+            // gap recorded at top-up time (ManualVoucherService.recordBatch) and
+            // is recognised naturally through WA as the float is consumed.
+            // Applying the DIRECT rate again here would double-count it.
+            rate = BigDecimal.ZERO.setScale(8);
+            weightedAverageCost = floatMovements.weightedAverageCostOf(wallet.getAccountCode());
+            // The found row justified r = 0 (a config hole check) but its own
+            // RATE_PCT was never read, so it was not "applied" in APPLIED_RATE_ID's
+            // sense — recording it would claim a rate drove a commission it did
+            // not drive.
+            appliedRateId = null;
+        } else {
+            rate = found.get(0).rateAsFraction();
+            weightedAverageCost = WA_AT_PARITY;
+            appliedRateId = found.get(0).getRateId();
+        }
+
         // The rate applies to the RECHARGE amount, never to the surcharge: the
         // operator pays commission on what it delivered, and the surcharge is the
         // shop's own charge that the operator knows nothing about.
-        return FloatConsumption.of(recharge.getAmount(),
-                found.get(0).rateAsFraction(), WA_AT_PARITY);
+        FloatConsumption consumption = FloatConsumption.of(recharge.getAmount(), rate, weightedAverageCost);
+        return new ConsumptionAndRate(consumption, appliedRateId);
     }
 
     /**

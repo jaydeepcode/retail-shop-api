@@ -39,9 +39,10 @@ import jakarta.validation.constraints.Size;
  *                         {@code ALLOW_MANUAL = FALSE} on all four is A7 keeping
  *                         them out of the GENERIC endpoints, and this is the
  *                         endpoint that owns them
- * @param amount           the FACE value received, which equals the cost paid at
- *                         a ratio of 1.0 — all four wallets are FRD §7.2 pattern
- *                         2 (log §2.4:97-99)
+ * @param amount           the FACE value received. Equals {@code costPaid} at a
+ *                         ratio of 1.0 for a {@code TXN_RATE} wallet (A1Topup);
+ *                         exceeds it by the bonus for a {@code BONUS_TOPUP}
+ *                         wallet (Airtel/Vi/Jio, log §18/§19)
  * @param transferFee      <b>optional, and defaults to
  *                         {@code rc_setting['float.imps.fee']}</b>, which
  *                         {@code GET /config} publishes as {@code floatImpsFee}.
@@ -49,14 +50,14 @@ import jakarta.validation.constraints.Size;
  *                         IMPS fee arises there, and a zero leg is illegal
  *                         ({@code ck_line_nonzero}), so the fee leg is omitted
  *                         rather than posted at {@code 0.00}
- * @param costPaid         optional, and <b>only to be REFUSED if it disagrees
- *                         with {@code amount}</b>. §1.3's 422 list names "a
- *                         supplied {@code costPaid} differing from {@code amount}
- *                         while that operator is pattern 2", and all four are. It
- *                         exists so a bonus-on-topup wallet is expressible the
- *                         day one is added (FRD §7.2.1) rather than needing a
- *                         contract change — §3.5 calls that machinery dormant,
- *                         not dead
+ * @param costPaid         required for a {@code BONUS_TOPUP} wallet (Airtel/Vi/
+ *                         Jio) — there is no default that is not a silent guess
+ *                         at the bonus ratio. Optional for a {@code TXN_RATE}
+ *                         wallet (A1Topup), where it defaults to {@code amount}
+ *                         and is <b>refused if it disagrees</b>: §1.3's 422 list
+ *                         names "a supplied {@code costPaid} differing from
+ *                         {@code amount} while that operator is pattern 2" (log
+ *                         §18/§19)
  * @param externalRef      the portal's own top-up reference, stored on
  *                         {@code acc_float_batch.EXTERNAL_REF} so a batch can be
  *                         matched against the vendor's record
