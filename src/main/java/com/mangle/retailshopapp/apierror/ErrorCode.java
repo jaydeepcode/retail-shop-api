@@ -23,6 +23,7 @@ public enum ErrorCode {
     UNKNOWN_ROUTE,
     BOOKING_NOT_FOUND,
     TV_CONNECTION_NOT_FOUND,
+    ACCOUNT_NOT_FOUND,
 
     // 409
     ILLEGAL_STATUS_TRANSITION,
@@ -62,6 +63,12 @@ public enum ErrorCode {
     // those two mechanisms.
     LEDGER_POSTING_REFUSED,
     VOUCHER_LOCKED_BY_RECONCILIATION,
+
+    // 422 - the reports (next-session-s7-reports.md, decided 2026-12-03). A P&L
+    // for a range before D would report invented profit (design-ledger.md §7.3),
+    // and "D does not exist yet" is the same refusal rather than a separate one:
+    // the error names the missing POST /accounts/opening-balances call either way.
+    PNL_RANGE_BEFORE_OPENING,
 
     // 500
     INTERNAL_ERROR
