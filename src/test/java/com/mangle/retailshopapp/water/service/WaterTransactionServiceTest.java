@@ -18,6 +18,7 @@ import com.mangle.retailshopapp.recharge.model.RcTxnPayment;
 import com.mangle.retailshopapp.recharge.repo.RcTxnPaymentRepository;
 import com.mangle.retailshopapp.sales.model.RcTxnHeader;
 import com.mangle.retailshopapp.sales.service.RcTxnHeaderService;
+import com.mangle.retailshopapp.user.repo.UserRepository;
 import com.mangle.retailshopapp.water.model.CustomerPayment;
 import com.mangle.retailshopapp.water.model.PaymentMethod;
 import com.mangle.retailshopapp.water.repo.WaterPurchasePartyRepo;
@@ -63,6 +64,12 @@ class WaterTransactionServiceTest {
 
     @Mock
     private PumpAutoStopService pumpAutoStopService;
+
+    @Mock
+    private WaterLedgerPostings waterLedgerPostings;
+
+    @Mock
+    private UserRepository userRepository;
 
     @InjectMocks
     private WaterTransactionService service;
