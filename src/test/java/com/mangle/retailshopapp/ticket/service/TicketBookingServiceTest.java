@@ -32,6 +32,7 @@ import com.mangle.retailshopapp.recharge.service.CustomerDirectoryService;
 import com.mangle.retailshopapp.settings.SettingService;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
+import com.mangle.retailshopapp.testsupport.CustomerFixtures;
 import com.mangle.retailshopapp.ticket.domain.BookingMode;
 import com.mangle.retailshopapp.ticket.exception.InvalidBookingException;
 import com.mangle.retailshopapp.ticket.exception.TicketFundingMismatchException;
@@ -169,9 +170,7 @@ class TicketBookingServiceTest {
         @Test
         @DisplayName("the credit line's customer lands on the booking")
         void creditCustomer() {
-            jdbc.update("INSERT INTO rs_cust_dtls (FIRST_NAME, LAST_NAME, CONTACT_NUM) "
-                    + "VALUES ('Ramesh', 'Pawar', '9960448201')");
-            Integer customerId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Integer.class);
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
 
             var booked = service.book(BookingMode.RAIL, 1, null, new BigDecimal("60.00"),
                     null,
@@ -200,9 +199,7 @@ class TicketBookingServiceTest {
         @Test
         @DisplayName("a credit line also lands in rc_credit_req, which #14/#15 actually read")
         void creditTallyMirrorsTheLedgerLeg() {
-            jdbc.update("INSERT INTO rs_cust_dtls (FIRST_NAME, LAST_NAME, CONTACT_NUM) "
-                    + "VALUES ('Vaishali', 'Jadhav', '9960448202')");
-            Integer customerId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Integer.class);
+            Integer customerId = CustomerFixtures.aCustomer(jdbc, "Vaishali", "Jadhav", "9960448202");
 
             service.book(BookingMode.RAIL, 1, null, new BigDecimal("60.00"),
                     null,

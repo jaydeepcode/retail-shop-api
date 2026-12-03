@@ -32,6 +32,7 @@ import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.customer.model.CustomerTripLedger;
 import com.mangle.retailshopapp.customer.repo.CustomerTripLedgerRepository;
 import com.mangle.retailshopapp.sales.model.RcTxnHeader;
+import com.mangle.retailshopapp.testsupport.CustomerFixtures;
 import com.mangle.retailshopapp.water.model.CustomerPayment;
 import com.mangle.retailshopapp.water.model.PaymentMethod;
 import com.mangle.retailshopapp.water.model.PumpUsed;
@@ -125,13 +126,6 @@ class WaterLedgerPostingsTest {
 
     // ---------------------------------------------------------------- fixtures
 
-    /** {@code REQUIRES_PARTY = TRUE} on AR_WATER/ADV_WATER needs a real row to point at. */
-    private Integer aCustomer() {
-        jdbc.update("INSERT INTO rs_cust_dtls (FIRST_NAME, LAST_NAME, CONTACT_NUM) "
-                + "VALUES ('Ramesh', 'Pawar', '9960448201')");
-        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Integer.class);
-    }
-
     private CustomerTripLedger completedTrip(Integer customerId, String amount) {
         CustomerTripLedger trip = new CustomerTripLedger();
         trip.setCustId(customerId);
@@ -178,7 +172,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("a clean customer's first trip debits AR_WATER")
         @Transactional(propagation = Propagation.REQUIRED)
         void firstTripIsDebt() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             CustomerTripLedger trip = completedTrip(customerId, "40.00");
 
             PostedVoucher posted = postings.postTripCompletion(trip, null);
@@ -193,7 +187,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("a customer with existing debt still debits AR_WATER, not a split")
         @Transactional(propagation = Propagation.REQUIRED)
         void existingDebtStaysOnArWater() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             postings.postTripCompletion(completedTrip(customerId, "40.00"), null);
 
             CustomerTripLedger second = completedTrip(customerId, "20.00");
@@ -214,7 +208,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("an advance on file is debited instead of AR_WATER, with no cash leg")
         @Transactional(propagation = Propagation.REQUIRED)
         void advanceIsConsumed() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             // Nothing owed, so the whole payment becomes an advance (E14).
             postings.postPayment(customerId, payment("80.00", PaymentMethod.CASH),
                     receiptHeader(501), null);
@@ -232,7 +226,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("exactly exhausting the advance leaves the combined position at zero")
         @Transactional(propagation = Propagation.REQUIRED)
         void exactlyExhausted() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             postings.postPayment(customerId, payment("40.00", PaymentMethod.CASH),
                     receiptHeader(502), null);
             postings.postTripCompletion(completedTrip(customerId, "40.00"), null);
@@ -252,7 +246,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("design-ledger.md §11.4's own worked example: ₹200 against ₹120 owed")
         @Transactional(propagation = Propagation.REQUIRED)
         void specExample() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             postings.postTripCompletion(completedTrip(customerId, "120.00"), null);
 
             PostedVoucher posted = postings.postPayment(customerId,
@@ -269,7 +263,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("paying less than owed settles AR_WATER only, no advance leg")
         @Transactional(propagation = Propagation.REQUIRED)
         void partialPaymentHasNoAdvanceLeg() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             postings.postTripCompletion(completedTrip(customerId, "100.00"), null);
 
             PostedVoucher posted = postings.postPayment(customerId,
@@ -285,7 +279,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("nothing owed: the whole payment is an advance, no AR_WATER leg")
         @Transactional(propagation = Propagation.REQUIRED)
         void nothingOwedIsPureAdvance() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
 
             PostedVoucher posted = postings.postPayment(customerId,
                     payment("50.00", PaymentMethod.CASH), receiptHeader(505), null);
@@ -300,7 +294,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("UPI lands in UPI_CLEARING, cash in CASH_WATER")
         @Transactional(propagation = Propagation.REQUIRED)
         void methodPicksTheAccount() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             PostedVoucher posted = postings.postPayment(customerId,
                     payment("30.00", PaymentMethod.UPI), receiptHeader(506), null);
 
@@ -321,7 +315,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("the trip key is WATER_TRIP:wt_purchase_details#<id>:COMPLETED")
         @Transactional(propagation = Propagation.REQUIRED)
         void tripKeyFormat() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             CustomerTripLedger trip = completedTrip(customerId, "40.00");
             PostedVoucher posted = postings.postTripCompletion(trip, null);
 
@@ -335,7 +329,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("the receipt key is WATER_RECEIPT:rc_txn_header#<id>:SETTLED")
         @Transactional(propagation = Propagation.REQUIRED)
         void receiptKeyFormat() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             PostedVoucher posted = postings.postPayment(customerId,
                     payment("40.00", PaymentMethod.CASH), receiptHeader(507), null);
 
@@ -349,7 +343,7 @@ class WaterLedgerPostingsTest {
         @DisplayName("a replayed trip key writes nothing a second time")
         @Transactional(propagation = Propagation.REQUIRED)
         void tripReplay() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
             CustomerTripLedger trip = completedTrip(customerId, "40.00");
 
             PostedVoucher first = postings.postTripCompletion(trip, null);

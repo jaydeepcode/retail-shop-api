@@ -28,6 +28,7 @@ import com.mangle.retailshopapp.accounting.PostedVoucher;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 import com.mangle.retailshopapp.settlement.TenderPlan;
+import com.mangle.retailshopapp.testsupport.CustomerFixtures;
 import com.mangle.retailshopapp.ticket.domain.BookingMode;
 import com.mangle.retailshopapp.ticket.model.TktBooking;
 import com.mangle.retailshopapp.ticket.repo.TktBookingRepository;
@@ -122,18 +123,6 @@ class TicketLedgerPostingsTest {
                 List.of(new SettlementLine(SettlementMethod.CASH, new BigDecimal(amount),
                         new BigDecimal(amount), null, null, null)),
                 new BigDecimal(amount));
-    }
-
-    /**
-     * ⚠ The legacy baseline carries the customer TABLE and not one customer ROW,
-     * so a credit leg has to make its own. AR_TICKET has REQUIRES_PARTY = TRUE
-     * and fk_line_party references rs_cust_dtls, so this is not fixture padding
-     * — without it the credit path cannot be exercised at all.
-     */
-    private Integer aCustomer() {
-        jdbc.update("INSERT INTO rs_cust_dtls (FIRST_NAME, LAST_NAME, CONTACT_NUM) "
-                + "VALUES ('Ramesh', 'Pawar', '9960448201')");
-        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Integer.class);
     }
 
     private List<String> legs(long voucherId) {
@@ -274,7 +263,7 @@ class TicketLedgerPostingsTest {
         @DisplayName("⚠ credit goes to AR_TICKET as CRDT, not CREDIT, and names the customer")
         @Transactional(propagation = Propagation.REQUIRED)
         void credit() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
 
             TktBooking booking = flowTwo("60.00");
             booking.setCustId(customerId);
@@ -302,7 +291,7 @@ class TicketLedgerPostingsTest {
         @DisplayName("a split across cash and credit still balances")
         @Transactional(propagation = Propagation.REQUIRED)
         void split() {
-            Integer customerId = aCustomer();
+            Integer customerId = CustomerFixtures.aCustomer(jdbc);
 
             TktBooking booking = flowOne("425.00", "60.00", "BANK_SELF");
             TenderPlan tender = TenderPlan.of(
