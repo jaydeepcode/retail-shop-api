@@ -29,21 +29,16 @@ import lombok.Setter;
  * so a mutable row would silently restate the cost basis of every sale after it.
  * Nothing here ever updates one.
  *
- * <p>⚠ <b>WHAT IS AND IS NOT WRITTEN TODAY, STATED RATHER THAN DISCOVERED.</b>
- * Endpoint 19 appends a {@code TOPUP} row per top-up. <b>Recharge sales do not
- * append a {@code SALE} row</b> — {@code RechargeLedgerPostings} posts the GL legs
- * and short-circuits the weighted average to the constant 1.0, which its own
- * comment explains is both correct and safer while every wallet is at parity
- * (§3.5: the machinery is "dormant, not dead"). The consequence is specific and
- * is not introduced here: {@code acc_float_movement} records what was BOUGHT and
- * not what was SPENT, so {@code SUM(FACE_DELTA)} — which endpoint 4 reports as a
- * float close's {@code faceLedger} — is the total ever topped up rather than the
- * balance the portal shows. Before this endpoint existed that figure was
- * {@code 0.00} for the same reason, which is why
- * {@code LedgerCloseServiceTest} asserts it as "no movements exist yet". The face
- * side becomes a true comparison when the recharge module appends its
- * consumption, which is that module's work; the cost side is correct today,
- * because the GL carries it.
+ * <p>⚠ <b>{@code SALE} and {@code REVERSAL} rows, as of V37 (log §18/§19).</b>
+ * Endpoint 19 appends a {@code TOPUP} row per top-up; {@code RechargeLedgerPostings}
+ * now appends a {@code SALE} row per completion and a {@code REVERSAL} row when
+ * one is reversed, mirroring the original rather than recomputing it — same
+ * principle as the GL legs it mirrors. Before this, sales never appended
+ * anything, so {@code SUM(FACE_DELTA)} was the total ever topped up rather than
+ * the portal's actual balance, and {@code SUM(COST_DELTA)} silently diverged
+ * from the GL after the first sale on any float — invisible while every wallet
+ * sat at a 1.0 ratio, where the GL math happened to still come out right on its
+ * own. Found by running a real bonus-topup sale end to end, not by inspection.
  */
 @Getter
 @Setter

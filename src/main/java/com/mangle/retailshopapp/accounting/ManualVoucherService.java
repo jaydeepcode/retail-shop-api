@@ -100,6 +100,9 @@ public class ManualVoucherService {
     /** {@code ref_float_movement_type}: 'Float purchased' (V21:198). */
     static final String MOVEMENT_TOPUP = "TOPUP";
 
+    /** {@code ref_float_pattern}: bonus face value on top-up (FRD §7.2.1, V21:193). */
+    static final String BONUS_TOPUP = "BONUS_TOPUP";
+
     static final String REPORT_GROUP_CASH_AND_BANK = "CASH_AND_BANK";
 
     /** Scale 2, for the reason {@code LedgerCloseService.ZERO} gives. */
@@ -335,9 +338,9 @@ public class ManualVoucherService {
     /**
      * A float top-up (E6/E7, log §2.5), with its batch and its movement row.
      *
-     * <p>Three legs: {@code Dr <float>} by the face received,
-     * {@code Dr EXP_BANK_CHARGES} by the transfer fee, {@code Cr <source>} by the
-     * two together.
+     * <p>Three legs: {@code Dr <float>} by the cost paid (§3.1: the GL carries
+     * cost basis, never face value), {@code Dr EXP_BANK_CHARGES} by the
+     * transfer fee, {@code Cr <source>} by the two together.
      *
      * <p>⚠ <b>TWO LEGS WHEN THE FEE IS ZERO</b>, which is E7's cash top-up —
      * "no IMPS fee arises" — and is not a special case so much as the zero-leg
@@ -387,31 +390,52 @@ public class ManualVoucherService {
                         + "fee; post it as income through a journal.");
 
         // §1.3's 422: a supplied costPaid differing from amount while the
-        // operator is pattern 2 — and all four are (log §2.4:97-99), so the
-        // comparison is unconditional today. The field exists for the day a
-        // bonus-on-topup wallet is added, and refusing a disagreement is what
-        // keeps the ratio verifiable until then.
-        BigDecimal costPaid = request.costPaid() == null ? amount : paise(request.costPaid());
-        require(costPaid.compareTo(amount) == 0,
-                "costPaid (" + costPaid + ") differs from amount (" + amount + "), and "
-                        + wallet.getAccountCode() + " is FLOAT_PATTERN " + wallet.getFloatPattern()
-                        + " — pay Rs X, receive Rs X, so cost equals face and the ratio is "
-                        + "exactly 1.0 (FRD 7.2.2, log 2.4). A bonus-on-topup wallet is where "
-                        + "the two legitimately differ, and the shop has none.");
+        // operator is pattern 2 (FLOAT_ARTL/FLOAT_VI/FLOAT_RJIO are BONUS_TOPUP
+        // as of V37, log §18/§19 — A1Topup alone stays TXN_RATE). For
+        // BONUS_TOPUP, costPaid is required rather than defaulted: silently
+        // assuming costPaid == amount would record a ratio of 1.0 and throw
+        // away the bonus this wallet exists to capture.
+        BigDecimal costPaid;
+        if (BONUS_TOPUP.equals(wallet.getFloatPattern())) {
+            require(request.costPaid() != null,
+                    "costPaid is required for " + wallet.getAccountCode() + " (FLOAT_PATTERN "
+                            + "BONUS_TOPUP): the face credited and the cash paid differ by the "
+                            + "bonus ratio, and there is no default that is not a silent guess.");
+            costPaid = paise(request.costPaid());
+            require(costPaid.compareTo(amount) <= 0,
+                    "costPaid (" + costPaid + ") exceeds amount (" + amount + ") on "
+                            + wallet.getAccountCode() + ": the bonus adds face for the same cash, "
+                            + "so cost paid cannot be more than the face credited.");
+        } else {
+            costPaid = request.costPaid() == null ? amount : paise(request.costPaid());
+            require(costPaid.compareTo(amount) == 0,
+                    "costPaid (" + costPaid + ") differs from amount (" + amount + "), and "
+                            + wallet.getAccountCode() + " is FLOAT_PATTERN " + wallet.getFloatPattern()
+                            + " — pay Rs X, receive Rs X, so cost equals face and the ratio is "
+                            + "exactly 1.0 (FRD 7.2.2). A BONUS_TOPUP wallet is where the two "
+                            + "legitimately differ.");
+        }
 
         LocalDateTime now = LocalDateTime.now(clock);
         String narration = request.narration() == null || request.narration().isBlank()
                 ? "Float top-up " + amount + " into " + wallet.getDisplayName()
                 : request.narration();
 
+        // §3.1: the GL carries COST BASIS, never face value — face lives only
+        // in acc_float_batch/acc_float_movement. For a TXN_RATE wallet
+        // costPaid == amount, so this was indistinguishable from debiting
+        // amount until a BONUS_TOPUP wallet existed; for one, debiting amount
+        // (face) here would overstate the GL wallet and the source account by
+        // exactly the bonus, every top-up, with the voucher still balancing
+        // arithmetically around the wrong number.
         List<VoucherLeg> legs = new ArrayList<>(3);
-        legs.add(VoucherLeg.debit(wallet.getAccountCode(), amount));
+        legs.add(VoucherLeg.debit(wallet.getAccountCode(), costPaid));
         if (fee.signum() > 0) {
             legs.add(VoucherLeg.debit(EXP_BANK_CHARGES, fee)
                     .withNarration("Transfer fee on " + amount + " into "
                             + wallet.getAccountCode()));
         }
-        legs.add(VoucherLeg.credit(source.getAccountCode(), amount.add(fee)));
+        legs.add(VoucherLeg.credit(source.getAccountCode(), costPaid.add(fee)));
 
         long voucherId = postings.post(new VoucherDraft(
                 "PURCHASE", request.voucherDate(), now, narration,

@@ -24,16 +24,19 @@ import java.math.RoundingMode;
  * trigger or someone adds a rounding line — and a rounding line in the book of
  * record is indistinguishable from an error.
  *
- * <p><b>{@code WA} is 1.0 for all four wallets today, and the machinery is
- * dormant rather than dead.</b> All four are FRD §7.2 pattern 2 — pay ₹X receive
- * ₹X — so cost equals face and the ratio is exactly 1.0 (log §2.4, §8.0). §3.5
- * says the weighted-average machinery must not be deleted and must not be
- * presented as day-one work: it is what makes a bonus-on-topup operator a
- * configuration change rather than a redesign.
+ * <p><b>{@code WA} is 1.0 for A1Topup, the shop's one remaining {@code TXN_RATE}
+ * wallet — pay ₹X receive ₹X, so cost equals face exactly.</b> For a
+ * {@code BONUS_TOPUP} wallet (Airtel, Vi, Jio — log §18/§19) {@code WA} is the
+ * live {@code SUM(COST_DELTA) / SUM(FACE_DELTA)} over {@code acc_float_movement},
+ * which is what §3.5 meant by "dormant, not dead": the machinery was kept
+ * exactly so a bonus-on-topup operator could become a configuration change
+ * rather than a redesign.
  *
- * <p>Keeping {@code WA} at 1.0 is also what makes float reconcilable: the books
- * should track the operator portal rupee for rupee, so a gap is usually one whole
- * unrecorded top-up rather than an accumulation of rounding (log §14.9).
+ * <p>At parity, {@code WA = 1.0} is also what makes float reconcilable: the
+ * books track the operator portal rupee for rupee, so a gap is usually one whole
+ * unrecorded top-up rather than an accumulation of rounding (log §14.9). For a
+ * bonus wallet the reconciliation is against {@code SUM(FACE_DELTA)}, not the GL
+ * balance — see design-ledger.md §3.1.
  */
 public record FloatConsumption(
         BigDecimal collected,
