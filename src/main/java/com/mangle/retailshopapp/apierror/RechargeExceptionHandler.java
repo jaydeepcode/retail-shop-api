@@ -24,6 +24,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import com.mangle.retailshopapp.accounting.controller.AccountsController;
 import com.mangle.retailshopapp.accounting.controller.VoucherController;
 import com.mangle.retailshopapp.recharge.controller.RechargeController;
+import com.mangle.retailshopapp.reports.controller.ReportsController;
 import com.mangle.retailshopapp.ticket.controller.TicketController;
 import com.mangle.retailshopapp.settings.ConfigController;
 import com.mangle.retailshopapp.recharge.model.response.ErrorResponse;
@@ -61,7 +62,10 @@ import jakarta.validation.ConstraintViolationException;
  * <p>{@code AccountsController} was added for S5 and needed the same amendment,
  * with {@code AccountsControllerErrorsTest} as its guard.
  * {@code VoucherController} and {@code ConfigController} followed, with
- * {@code VoucherControllerErrorsTest} as theirs — <b>and the two were added for
+ * {@code VoucherControllerErrorsTest} as theirs. {@code ReportsController}
+ * followed for S7 Part 2 (next-session-s7-reports.md), throwing the 404s and
+ * the one 422 the reports refuse with, guarded by
+ * {@code ReportsControllerErrorsTest}. — <b>and the two were added for
  * different reasons, which is worth saying because only one of them throws.</b>
  * {@code VoucherController} is where a person composes a draft, so it is the
  * controller the ~20 {@code LedgerPostingException} refusals actually reach.
@@ -98,7 +102,7 @@ import jakarta.validation.ConstraintViolationException;
  */
 @RestControllerAdvice(assignableTypes = {RechargeController.class, TicketController.class,
                                          AccountsController.class, VoucherController.class,
-                                         ConfigController.class})
+                                         ConfigController.class, ReportsController.class})
 public class RechargeExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(RechargeExceptionHandler.class);

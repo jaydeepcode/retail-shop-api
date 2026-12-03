@@ -1,6 +1,7 @@
 package com.mangle.retailshopapp.accounting.repo;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 
@@ -65,5 +66,48 @@ public interface AccBalanceRepository extends Repository<AccAccount, String> {
     @Query(value = "SELECT COALESCE(SUM(FACE_DELTA), 0) FROM acc_float_movement "
             + "WHERE ACCOUNT_CODE = :code", nativeQuery = true)
     BigDecimal faceLedgerOf(@Param("code") String code);
+
+    /**
+     * Every account's balance as of a date, grouped for the balance sheet
+     * (endpoint 14, design-ledger-api.md §1.4).
+     *
+     * <p>⚠ NOT A READ OF {@code acc_account_balance} (V26), and that needs
+     * saying because the rest of this class is built on never re-deriving what
+     * that view already computes. The view is deliberately ALL-TIME (see
+     * {@link #balancesOf}'s own javadoc) because every existing caller wants
+     * "the takings since the last close". A balance SHEET wants a point in
+     * time, which the view structurally cannot give — so this mirrors V26's
+     * exact CASE expression (same seal-filter-inside-the-aggregate shape, same
+     * NORMAL_BALANCE-driven sign) with one added predicate, rather than
+     * building a second all-time balance query that could silently disagree
+     * with the view's arithmetic.
+     *
+     * <p>No {@code IS_ACTIVE} filter, matching the view: a retired account
+     * (SARAVATE) still has to appear if it carries a nonzero balance, or a
+     * balance sheet that dropped a nonzero account would not balance.
+     *
+     * @return rows of {@code [ACCOUNT_CODE, DISPLAY_NAME, ACCOUNT_TYPE,
+     *         BUSINESS_CODE, REPORT_GROUP, BALANCE]}, every account, zero where
+     *         nothing sealed as of {@code asOf}
+     */
+    @Query(value = """
+            SELECT a.ACCOUNT_CODE, a.DISPLAY_NAME, a.ACCOUNT_TYPE, a.BUSINESS_CODE, a.REPORT_GROUP,
+                   CASE t.NORMAL_BALANCE
+                        WHEN 'D' THEN COALESCE(SUM(CASE WHEN v.VOUCHER_ID IS NULL THEN 0
+                                                        ELSE l.DR_AMOUNT - l.CR_AMOUNT END), 0)
+                        ELSE          COALESCE(SUM(CASE WHEN v.VOUCHER_ID IS NULL THEN 0
+                                                        ELSE l.CR_AMOUNT - l.DR_AMOUNT END), 0)
+                   END AS BALANCE
+            FROM       acc_account       a
+            JOIN       ref_account_type  t ON t.CODE = a.ACCOUNT_TYPE
+            LEFT JOIN  acc_voucher_line  l ON l.ACCOUNT_CODE = a.ACCOUNT_CODE
+            LEFT JOIN  acc_voucher       v ON v.VOUCHER_ID = l.VOUCHER_ID
+                                           AND v.SEALED_AT IS NOT NULL
+                                           AND v.VOUCHER_DATE <= :asOf
+            GROUP BY a.ACCOUNT_CODE, a.DISPLAY_NAME, a.ACCOUNT_TYPE, a.BUSINESS_CODE,
+                     a.REPORT_GROUP, t.NORMAL_BALANCE
+            ORDER BY a.REPORT_GROUP, a.SORT_ORDER
+            """, nativeQuery = true)
+    List<Object[]> balancesAsOf(@Param("asOf") LocalDate asOf);
 
 }

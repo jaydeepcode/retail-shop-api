@@ -87,11 +87,12 @@ public class SecurityConfig {
                         // touch every token issued — S0b's work, not this
                         // slice's.
                         //
-                        // ⚠ /reports/** needs the same line when its controllers
-                        // arrive. It is not added now, because a matcher for a
-                        // path nothing serves reads as though it had been
-                        // reviewed.
-                        .requestMatchers("/accounts/**", "/vouchers/**", "/config")
+                        // /reports/** joined this line for S7 Part 2
+                        // (next-session-s7-reports.md): ReportsController now
+                        // exists, so the matcher that was deliberately withheld
+                        // above is added in the same release that introduces it,
+                        // per §3.
+                        .requestMatchers("/accounts/**", "/vouchers/**", "/reports/**", "/config")
                                 .hasAnyAuthority(SecurityConstants.ADMIN_USER,
                                                  SecurityConstants.NORMAL_USER)
 

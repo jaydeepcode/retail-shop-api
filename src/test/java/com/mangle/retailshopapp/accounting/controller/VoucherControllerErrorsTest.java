@@ -351,11 +351,15 @@ class VoucherControllerErrorsTest {
                 named.contains(com.mangle.retailshopapp.settings.ConfigController.class),
                 "ConfigController must be named, so the call every screen makes first "
                         + "fails in the same shape as the rest");
-        // And the three the earlier slices added are still there: this list is
+        // And the others earlier slices added are still there: this list is
         // append-only in practice, and a removal would be silent.
         org.junit.jupiter.api.Assertions.assertTrue(named.contains(AccountsController.class));
-        org.junit.jupiter.api.Assertions.assertEquals(5, named.size(),
-                "a sixth controller means a sixth guard test — and NOT a global advice, "
+        org.junit.jupiter.api.Assertions.assertTrue(
+                named.contains(com.mangle.retailshopapp.reports.controller.ReportsController.class),
+                "ReportsController must be named (S7 Part 2), or every 404/422 from the "
+                        + "reports is a bare 500 — ReportsControllerErrorsTest is its own guard");
+        org.junit.jupiter.api.Assertions.assertEquals(6, named.size(),
+                "a seventh controller means a seventh guard test — and NOT a global advice, "
                         + "which would change the error shape of every existing endpoint");
     }
 

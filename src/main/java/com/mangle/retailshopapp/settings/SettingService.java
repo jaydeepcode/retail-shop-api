@@ -186,6 +186,15 @@ public class SettingService {
     }
 
     /**
+     * D itself, for a caller that needs the date rather than just the fact of
+     * its existence — endpoint 13's range guard (next-session-s7-reports.md).
+     */
+    @Transactional(readOnly = true)
+    public Optional<LocalDate> ledgerOpeningDate() {
+        return findString(LEDGER_OPENING_DATE).map(LocalDate::parse);
+    }
+
+    /**
      * Writes {@code ledger.opening.date} as a byproduct of
      * {@code POST /accounts/opening-balances} — never of its dry run, which is
      * what keeps the absence test above meaningful. {@code MANDATORY} rather
