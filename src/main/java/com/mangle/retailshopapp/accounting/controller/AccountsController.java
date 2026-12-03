@@ -36,8 +36,7 @@ import com.mangle.retailshopapp.accounting.model.response.ReconciliationResponse
 import com.mangle.retailshopapp.accounting.model.response.UpiPendingResponse;
 import com.mangle.retailshopapp.accounting.model.response.UpiSettlementResponse;
 import com.mangle.retailshopapp.accounting.model.response.VoucherResponse;
-import com.mangle.retailshopapp.user.model.User;
-import com.mangle.retailshopapp.user.repo.UserRepository;
+import com.mangle.retailshopapp.user.service.StaffIdentityResolver;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -86,18 +85,18 @@ public class AccountsController {
     private final AccountDirectoryService directory;
     private final UpiSettlementService upiSettlements;
     private final OpeningBalanceService openingBalances;
-    private final UserRepository users;
+    private final StaffIdentityResolver staffIdentity;
 
     public AccountsController(LedgerCloseService closeService,
                               AccountDirectoryService directory,
                               UpiSettlementService upiSettlements,
                               OpeningBalanceService openingBalances,
-                              UserRepository users) {
+                              StaffIdentityResolver staffIdentity) {
         this.closeService = closeService;
         this.directory = directory;
         this.upiSettlements = upiSettlements;
         this.openingBalances = openingBalances;
-        this.users = users;
+        this.staffIdentity = staffIdentity;
     }
 
     // ------------------------------------------------------------------
@@ -383,13 +382,6 @@ public class AccountsController {
     }
 
     private Integer staffIdOf(Principal principal) {
-        if (principal == null) {
-            return null;
-        }
-        // findByUsername returns the entity or null rather than an Optional,
-        // which is the existing repository's signature and not this slice's to
-        // change.
-        User user = users.findByUsername(principal.getName());
-        return user == null ? null : user.getId();
+        return staffIdentity.resolve(principal);
     }
 }

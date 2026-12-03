@@ -1,5 +1,7 @@
 package com.mangle.retailshopapp.accounting.repo;
 
+import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -13,6 +15,25 @@ import com.mangle.retailshopapp.accounting.model.AccVoucherLine;
 public interface AccVoucherLineRepository extends JpaRepository<AccVoucherLine, Long> {
 
     List<AccVoucherLine> findByVoucherIdOrderByLineNo(Long voucherId);
+
+    /**
+     * One customer's signed net position across the given accounts — positive
+     * means debt, negative means an advance is on file, zero means clear. Used
+     * by {@code WaterLedgerPostings} to decide {@code AR_WATER} vs
+     * {@code ADV_WATER} before a trip posts (design-ledger.md §11.4, E13/E15).
+     *
+     * <p>Sealed legs only, matching {@link #openReceivablesOldestFirst} — an
+     * interrupted three-step post must stay invisible here exactly as it is to
+     * every other balance.
+     */
+    @Query(value = """
+            SELECT COALESCE(SUM(l.DR_AMOUNT - l.CR_AMOUNT), 0)
+            FROM acc_voucher_line l
+            JOIN acc_voucher v ON v.VOUCHER_ID = l.VOUCHER_ID AND v.SEALED_AT IS NOT NULL
+            WHERE l.PARTY_CUST_ID = :customerId AND l.ACCOUNT_CODE IN (:accountCodes)
+            """, nativeQuery = true)
+    BigDecimal netPosition(@Param("customerId") Integer customerId,
+                           @Param("accountCodes") Collection<String> accountCodes);
 
     /**
      * This customer's currently-open {@code RECEIVABLES} accounts, oldest debt

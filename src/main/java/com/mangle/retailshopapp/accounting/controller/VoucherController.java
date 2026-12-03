@@ -20,8 +20,7 @@ import com.mangle.retailshopapp.accounting.model.request.JournalRequest;
 import com.mangle.retailshopapp.accounting.model.request.PaymentRequest;
 import com.mangle.retailshopapp.accounting.model.request.PurchaseRequest;
 import com.mangle.retailshopapp.accounting.model.response.VoucherResponse;
-import com.mangle.retailshopapp.user.model.User;
-import com.mangle.retailshopapp.user.repo.UserRepository;
+import com.mangle.retailshopapp.user.service.StaffIdentityResolver;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -68,11 +67,11 @@ import jakarta.validation.constraints.Size;
 public class VoucherController {
 
     private final ManualVoucherService vouchers;
-    private final UserRepository users;
+    private final StaffIdentityResolver staffIdentity;
 
-    public VoucherController(ManualVoucherService vouchers, UserRepository users) {
+    public VoucherController(ManualVoucherService vouchers, StaffIdentityResolver staffIdentity) {
         this.vouchers = vouchers;
-        this.users = users;
+        this.staffIdentity = staffIdentity;
     }
 
     // ------------------------------------------------------------------
@@ -207,13 +206,6 @@ public class VoucherController {
     }
 
     private Integer staffIdOf(Principal principal) {
-        if (principal == null) {
-            return null;
-        }
-        // findByUsername returns the entity or null rather than an Optional,
-        // which is the existing repository's signature and not this slice's to
-        // change.
-        User user = users.findByUsername(principal.getName());
-        return user == null ? null : user.getId();
+        return staffIdentity.resolve(principal);
     }
 }

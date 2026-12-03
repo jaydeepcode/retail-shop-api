@@ -30,6 +30,7 @@ import com.mangle.retailshopapp.recharge.repo.RcTxnPaymentRepository;
 import com.mangle.retailshopapp.sales.model.RcTxnDetail;
 import com.mangle.retailshopapp.sales.model.RcTxnHeader;
 import com.mangle.retailshopapp.sales.service.RcTxnHeaderService;
+import com.mangle.retailshopapp.user.service.StaffIdentityResolver;
 import com.mangle.retailshopapp.water.model.CustomerPayment;
 import com.mangle.retailshopapp.water.model.CustomerPendingTripsDTO;
 import com.mangle.retailshopapp.water.model.CustomerWithCreditPointsDTO;
@@ -68,6 +69,12 @@ public class WaterTransactionService {
 
     @Autowired
     private PumpAutoStopService pumpAutoStopService;
+
+    @Autowired
+    private WaterLedgerPostings waterLedgerPostings;
+
+    @Autowired
+    private StaffIdentityResolver staffIdentity;
 
     private static final Logger logger = LoggerFactory.getLogger(WaterTransactionService.class);
 
@@ -220,6 +227,9 @@ public class WaterTransactionService {
         tender.setCreDttm(paidTransaction.getTxnDttm());
         txnPaymentRepository.save(tender);
 
+        // E14 (design-ledger.md §11.4, next-session-s7.md Part 1).
+        waterLedgerPostings.postPayment(customerId, customerPayment, paidTransaction, staffIdentity.resolve(username));
+
         WaterPurchaseTransactionDTO waterPurchaseTransactionDTO = new WaterPurchaseTransactionDTO();
         if (latestBalanceAmount.compareTo(customerPayment.getPaymentAmount()) == 0) {
             waterPurchaseTransactionDTO.setRcCreditReqList(new ArrayList<>());
@@ -326,7 +336,12 @@ public class WaterTransactionService {
         }
         
         CustomerTripLedger completed = customerTripLedgerRepository.save(trip);
-        
+
+        // E13/E15 (design-ledger.md §11.4, next-session-s7.md Part 1). Posted
+        // here, the single funnel both manual stop and auto-stop go through, so
+        // neither path can complete a trip without the other's posting rule.
+        waterLedgerPostings.postTripCompletion(completed, staffIdentity.resolve(stoppedBy));
+
         // Future hook for notifications, analytics, etc
         // onTripCompleted(completed, isAutoStopped, stoppedBy);
         // Cancel scheduled auto-stop if manually stopped

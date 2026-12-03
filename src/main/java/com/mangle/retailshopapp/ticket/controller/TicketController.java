@@ -35,8 +35,7 @@ import com.mangle.retailshopapp.ticket.model.request.CreateBookingRequest;
 import com.mangle.retailshopapp.ticket.model.response.BookingResponse;
 import com.mangle.retailshopapp.ticket.model.response.TicketDaySummaryResponse;
 import com.mangle.retailshopapp.ticket.service.TicketBookingService;
-import com.mangle.retailshopapp.user.model.User;
-import com.mangle.retailshopapp.user.repo.UserRepository;
+import com.mangle.retailshopapp.user.service.StaffIdentityResolver;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -69,16 +68,16 @@ import jakarta.validation.constraints.Size;
 public class TicketController {
 
     private final TicketBookingService bookingService;
-    private final UserRepository users;
+    private final StaffIdentityResolver staffIdentity;
     private final SettingService settings;
     private final Clock clock;
 
     public TicketController(TicketBookingService bookingService,
-                            UserRepository users,
+                            StaffIdentityResolver staffIdentity,
                             SettingService settings,
                             Clock clock) {
         this.bookingService = bookingService;
-        this.users = users;
+        this.staffIdentity = staffIdentity;
         this.settings = settings;
         this.clock = clock;
     }
@@ -310,12 +309,6 @@ public class TicketController {
     }
 
     private Integer staffIdOf(Principal principal) {
-        if (principal == null) {
-            return null;
-        }
-        // findByUsername returns the entity or null rather than an Optional, which
-        // is the existing repository's signature and not this slice's to change.
-        User user = users.findByUsername(principal.getName());
-        return user == null ? null : user.getId();
+        return staffIdentity.resolve(principal);
     }
 }

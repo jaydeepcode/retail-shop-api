@@ -78,8 +78,7 @@ import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.Reque
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService;
 import com.mangle.retailshopapp.recharge.service.TvConnectionManagementService;
 import com.mangle.retailshopapp.sales.repo.RcTxnHeaderRepository;
-import com.mangle.retailshopapp.user.model.User;
-import com.mangle.retailshopapp.user.repo.UserRepository;
+import com.mangle.retailshopapp.user.service.StaffIdentityResolver;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -162,7 +161,7 @@ public class RechargeController {
     private final RechargeOpenItemsRepository openItems;
     private final RcTxnHeaderRepository headers;
     private final FinancialYears financialYears;
-    private final UserRepository users;
+    private final StaffIdentityResolver staffIdentity;
     private final Clock clock;
     private final TvConnectionManagementService tvConnections;
 
@@ -179,7 +178,7 @@ public class RechargeController {
                               RechargeOpenItemsRepository openItems,
                               RcTxnHeaderRepository headers,
                               FinancialYears financialYears,
-                              UserRepository users,
+                              StaffIdentityResolver staffIdentity,
                               Clock clock,
                               TvConnectionManagementService tvConnections) {
         this.settlement = settlement;
@@ -195,7 +194,7 @@ public class RechargeController {
         this.openItems = openItems;
         this.headers = headers;
         this.financialYears = financialYears;
-        this.users = users;
+        this.staffIdentity = staffIdentity;
         this.clock = clock;
         this.tvConnections = tvConnections;
     }
@@ -831,13 +830,7 @@ public class RechargeController {
      * row has none.
      */
     private Integer staffIdOf(Principal principal) {
-        if (principal == null) {
-            return null;
-        }
-        // findByUsername returns the entity or null rather than an Optional, which
-        // is the existing repository's signature and not this slice's to change.
-        User user = users.findByUsername(principal.getName());
-        return user == null ? null : user.getId();
+        return staffIdentity.resolve(principal);
     }
 
     /**
