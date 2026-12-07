@@ -46,9 +46,12 @@ import jakarta.validation.constraints.Size;
  *                      books comparison is the only independent check the design
  *                      has on float and it must not quietly become a comparison
  *                      of a number with itself.
- * @param note          FRD §8.1's "a variance with a note"
- * @param explained     optional; takes the same block as endpoint 2, plus the one
- *                      float-specific {@code reason}, {@code RATE_CORRECTION}
+ * @param note          FRD §8.1's "a variance with a note". Required, non-blank,
+ *                      when {@code explained.reason = FACE_ADJUSTMENT} and the
+ *                      face variance exceeds the rupee threshold (log §24/§25).
+ * @param explained     optional; takes the same block as endpoint 2, plus the two
+ *                      float-specific reasons, {@code RATE_CORRECTION} (cost-side)
+ *                      and {@code FACE_ADJUSTMENT} (face-side)
  */
 public record ReconciliationRequest(
         @NotNull(message = "reconDate is required: a close has to name the day it seals")
