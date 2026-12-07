@@ -21,10 +21,12 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.mangle.retailshopapp.accounting.model.AccAccount;
+import com.mangle.retailshopapp.accounting.model.AccFloatMovement;
 import com.mangle.retailshopapp.accounting.model.AccReconciliation;
 import com.mangle.retailshopapp.accounting.model.AccVoucher;
 import com.mangle.retailshopapp.accounting.model.AccVoucherLine;
 import com.mangle.retailshopapp.accounting.model.request.ExplainedVariance;
+import com.mangle.retailshopapp.accounting.model.request.ExplainedVariance.VarianceReason;
 import com.mangle.retailshopapp.accounting.model.request.PoolCloseRequest;
 import com.mangle.retailshopapp.accounting.model.request.ReconciliationRequest;
 import com.mangle.retailshopapp.accounting.model.response.ClosePreviewResponse;
@@ -32,6 +34,7 @@ import com.mangle.retailshopapp.accounting.model.response.PoolCloseResponse;
 import com.mangle.retailshopapp.accounting.model.response.ReconciliationResponse;
 import com.mangle.retailshopapp.accounting.repo.AccAccountRepository;
 import com.mangle.retailshopapp.accounting.repo.AccBalanceRepository;
+import com.mangle.retailshopapp.accounting.repo.AccFloatMovementRepository;
 import com.mangle.retailshopapp.accounting.repo.AccReconciliationRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
@@ -85,8 +88,15 @@ import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
  * a replay can find the vouchers again without a second mapping table. Endpoint 2
  * posts TWO vouchers under one identity and {@code uk_vch_idem} is a single
  * column, so those two carry {@code :VARIANCE} and {@code :SWEEP} suffixes —
- * following {@code TICKET_BOOKING:tkt_booking#<id>:CREATED}. Endpoint 4 posts at
- * most one and stores the bare key, which is what §1.3's table spells.
+ * following {@code TICKET_BOOKING:tkt_booking#<id>:CREATED}.
+ *
+ * <p>⚠ Endpoint 4 posted at most one voucher and stored the bare key, which is
+ * what §1.3's table spells — <b>until {@code FACE_ADJUSTMENT}, log §24/§25</b>.
+ * A face correction validates against an independent variance (the face side,
+ * not the cost side) and so can post alongside, or instead of, the cost-side
+ * variance voucher in the same close. Its voucher carries the bare key plus
+ * {@code :FACE_ADJ}, same pattern as endpoint 2's suffixes, for exactly the same
+ * reason: one derived identity, more than one voucher.
  */
 @Service
 public class LedgerCloseService {
@@ -118,6 +128,23 @@ public class LedgerCloseService {
     static final String EXP_CASH_SHORT = "EXP_CASH_SHORT";
     static final String INC_CASH_OVER = "INC_CASH_OVER";
     static final String INC_RCHG_COMM = "INC_RCHG_COMM";
+
+    /**
+     * V38's wash account. A {@code FACE_ADJUSTMENT} posts {@code Dr}/{@code Cr}
+     * this same account for the same amount — it is the only leg a pure
+     * face-side correction can legally take without moving a real balance (log
+     * §24/§25), and its own balance stays {@code 0.00} forever by construction.
+     */
+    static final String FLOAT_FACE_ADJUSTMENT = "FLOAT_FACE_ADJUSTMENT";
+
+    /**
+     * Above this, a {@code FACE_ADJUSTMENT} is refused unless {@code note} is
+     * non-blank — owner decision 2026-12-07 (log §24/§25). Below or at it, no
+     * note is required; there is no role gate, by the same decision, because a
+     * third authority beyond {@code ADMIN_USER}/{@code NORMAL_USER} would touch
+     * every token issued (SecurityConfig.java:83-88) and is a later slice's work.
+     */
+    private static final BigDecimal FACE_ADJUSTMENT_NOTE_THRESHOLD = new BigDecimal("200.00");
 
     /** {@code ref_voucher_source}: 'Cash count variance' (V21:181). */
     static final String SOURCE_CASH_RECON = "CASH_RECON";
@@ -158,6 +185,7 @@ public class LedgerCloseService {
     private final AccBalanceRepository balances;
     private final AccVoucherRepository vouchers;
     private final AccVoucherLineRepository voucherLines;
+    private final AccFloatMovementRepository floatMovements;
     private final LedgerPostingService postings;
     private final Clock clock;
 
@@ -166,6 +194,7 @@ public class LedgerCloseService {
                               AccBalanceRepository balances,
                               AccVoucherRepository vouchers,
                               AccVoucherLineRepository voucherLines,
+                              AccFloatMovementRepository floatMovements,
                               LedgerPostingService postings,
                               Clock clock) {
         this.accounts = accounts;
@@ -173,6 +202,7 @@ public class LedgerCloseService {
         this.balances = balances;
         this.vouchers = vouchers;
         this.voucherLines = voucherLines;
+        this.floatMovements = floatMovements;
         this.postings = postings;
         this.clock = clock;
     }
@@ -425,23 +455,42 @@ public class LedgerCloseService {
                 "faceCounted applies to a float account only; " + accountCode
                         + " has no FLOAT_PATTERN");
 
+        // ⚠ FACE_ADJUSTMENT is resolved against the FACE variance, never the
+        // cost one below — the two are independent numbers (log §24/§25), and
+        // this reason must be able to act even when the cost variance is zero,
+        // which resolveExplanation's own "count matches exactly" check would
+        // otherwise refuse. So it is routed around resolveExplanation entirely
+        // rather than taught a branch that method's cost-side checks don't apply
+        // to.
+        boolean isFaceAdjustment = request.explained() != null
+                && request.explained().reason() == VarianceReason.FACE_ADJUSTMENT;
+        require(!isFaceAdjustment || isFloat,
+                "reason FACE_ADJUSTMENT applies to a float account only; " + accountCode
+                        + " has no FLOAT_PATTERN");
+
         BigDecimal ledger = derivedBalances(List.of(accountCode)).get(accountCode);
         BigDecimal variance = request.countedAmount().subtract(ledger);
-        ResolvedExplanation explanation = resolveExplanation(request.explained(), variance, account);
+        ResolvedExplanation explanation = isFaceAdjustment
+                ? null
+                : resolveExplanation(request.explained(), variance, account);
 
         LocalDateTime now = LocalDateTime.now(clock);
         String key = accountReconKey(accountCode, request.reconDate());
 
-        // The face pair is a float's SECOND, independent comparison (§3). At a
-        // cost/face ratio of exactly 1.0 — which all four wallets are, log
-        // §2.4:97-99 — faceCounted is the same figure the operator reads off the
-        // portal, so it defaults to countedAmount rather than being typed twice.
+        // The face pair is a float's SECOND, independent comparison (§3).
+        // faceCounted defaults to countedAmount when the two happen to be the
+        // same figure (true for every wallet this field predates — log
+        // §2.4:97-99 — but NOT a standing assumption since V37/PR #27 made
+        // FLOAT_ARTL/FLOAT_VI/FLOAT_RJIO BONUS_TOPUP; see
+        // AccBalanceRepository.faceLedgerOf's own corrected javadoc).
         BigDecimal faceCounted = null;
         BigDecimal faceLedger = null;
+        BigDecimal faceVariance = null;
         if (isFloat) {
             faceCounted = request.faceCounted() == null
                     ? request.countedAmount() : request.faceCounted();
             faceLedger = paise(balances.faceLedgerOf(accountCode));
+            faceVariance = faceLedger.subtract(faceCounted);
         }
 
         // --- The row, BEFORE the voucher. Same reason as the pool close. ------
@@ -459,6 +508,11 @@ public class LedgerCloseService {
                     request.reconDate(), now, key, request.note(), staffUserId);
             saved.setVarianceVoucherId(varianceVoucherId);
             saved = reconciliations.saveAndFlush(saved);
+        }
+
+        if (isFaceAdjustment) {
+            postFaceAdjustment(account, faceVariance, request.explained(), request.note(),
+                    request.reconDate(), now, key, staffUserId);
         }
 
         return ReconciliationResponse.from(saved);
@@ -611,6 +665,81 @@ public class LedgerCloseService {
                 voucherType, reconDate, now, truncate(narration), SOURCE_CASH_RECON,
                 "acc_reconciliation#" + account + ":" + reconDate,
                 idempotencyKey, null, staffUserId, legs)).voucherId();
+    }
+
+    /**
+     * {@code explained.reason = FACE_ADJUSTMENT} — endpoint 4's fix for "the
+     * books show more face than the operator portal does" (log §24/§25). The
+     * opposite direction already has a real fix, entering the missed top-up
+     * through endpoint 19, and is refused here on purpose: a zero-cost-impact
+     * ADJUST that ADDED face would create face with no cost basis behind it,
+     * diluting the weighted average for every sale after it.
+     *
+     * <p>Validates {@code explained} against {@code faceVariance}
+     * ({@code faceLedger − faceCounted}), never the cost-side variance — see the
+     * caller. Posts an {@code ADJUST} row on {@code acc_float_movement} with
+     * {@code COST_DELTA = 0} (the float's own GL balance never moves) and a wash
+     * {@code JOURNAL}, both legs on {@link #FLOAT_FACE_ADJUSTMENT}, required only
+     * because every movement needs a real, balanced voucher (design-ledger.md
+     * §3.2; {@link LedgerPostingService#post}).
+     */
+    private void postFaceAdjustment(AccAccount account, BigDecimal faceVariance,
+                                    ExplainedVariance explained, String note,
+                                    LocalDate reconDate, LocalDateTime now,
+                                    String idempotencyKey, Integer staffUserId) {
+        // Bypassing resolveExplanation (see the caller) skips its "named !=
+        // reasoned" check too, so it is repeated here — a reason and an
+        // accountCode naming two different postings at once is as meaningless
+        // for this reason as it is for RATE_CORRECTION's.
+        boolean named = explained.accountCode() != null && !explained.accountCode().isBlank();
+        require(!named,
+                "an explained variance names exactly one of accountCode or reason, never both "
+                        + "and never neither; reason FACE_ADJUSTMENT fixes its own account "
+                        + "(" + FLOAT_FACE_ADJUSTMENT + ")");
+        require(faceVariance.signum() != 0,
+                "faceCounted matches the books exactly, so there is no face variance to "
+                        + "correct. Omit the explained block.");
+        require(faceVariance.signum() > 0,
+                "the portal shows MORE face than the books by " + faceVariance.abs()
+                        + "; that direction is fixed by entering the missed top-up through "
+                        + "POST /vouchers/purchases (endpoint 19), never FACE_ADJUSTMENT, which "
+                        + "only removes face the books are ahead on.");
+        require(!explained.isIn(),
+                "reason FACE_ADJUSTMENT removes face, so it is a direction OUT correction; "
+                        + "direction IN is refused.");
+        require(explained.amount().compareTo(faceVariance) == 0,
+                "explained.amount (" + explained.amount() + ") must equal the face variance ("
+                        + faceVariance + "), faceLedger minus faceCounted");
+        if (faceVariance.compareTo(FACE_ADJUSTMENT_NOTE_THRESHOLD) > 0) {
+            require(note != null && !note.isBlank(),
+                    "a face correction over " + FACE_ADJUSTMENT_NOTE_THRESHOLD + " needs a "
+                            + "non-blank note explaining it");
+        }
+
+        String accountCode = account.getAccountCode();
+        String narration = "Float face adjustment " + faceVariance + " on " + reconDate + " for "
+                + accountCode;
+        if (note != null && !note.isBlank()) {
+            narration = narration + " — " + note;
+        }
+
+        long voucherId = postings.post(new VoucherDraft(
+                "JOURNAL", reconDate, now, truncate(narration), SOURCE_CASH_RECON,
+                "acc_reconciliation#" + accountCode + ":" + reconDate,
+                idempotencyKey + ":FACE_ADJ", null, staffUserId,
+                List.of(VoucherLeg.debit(FLOAT_FACE_ADJUSTMENT, faceVariance),
+                        VoucherLeg.credit(FLOAT_FACE_ADJUSTMENT, faceVariance)))).voucherId();
+
+        AccFloatMovement movement = new AccFloatMovement();
+        movement.setAccountCode(accountCode);
+        movement.setMovementType("ADJUST");
+        movement.setFaceDelta(faceVariance.negate());
+        movement.setCostDelta(ZERO);
+        movement.setBatchId(null);
+        movement.setVoucherId(voucherId);
+        movement.setMovedAt(now);
+        movement.setNote(note == null || note.isBlank() ? "Face adjustment" : "Face adjustment: " + note);
+        floatMovements.saveAndFlush(movement);
     }
 
     /**

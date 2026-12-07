@@ -56,12 +56,17 @@ public interface AccBalanceRepository extends Repository<AccAccount, String> {
      * A float's face-side ledger figure: {@code SUM(FACE_DELTA)} over
      * {@code acc_float_movement} (§3, V24:98).
      *
-     * <p>Kept apart from the cost-side balance above on purpose. The float's
-     * cost/face ratio is exactly 1.0 for all four of the shop's wallets (log
-     * §2.4:97-99), so comparing the portal against the books is a straight
-     * comparison — and that comparison is the only independent check the design
-     * has on float, which is why §2.5 keeps the ₹5 IMPS fee out of the cost basis
-     * and why this figure is recorded rather than assumed equal.
+     * <p>Kept apart from the cost-side balance above on purpose: comparing the
+     * portal against this figure is the only independent check the design has on
+     * float. ⚠ <b>NOT a 1.0 cost/face ratio for all four wallets</b> — that was
+     * true when this javadoc was first written but V37/PR #27 overturned it for
+     * {@code FLOAT_ARTL}/{@code FLOAT_VI}/{@code FLOAT_RJIO} (log §18/§19: they
+     * are {@code BONUS_TOPUP}, not {@code TXN_RATE}), and nobody corrected the
+     * sentence when that landed (found while building log §24/§25). The
+     * comparison this figure enables stays a straight one regardless — it is
+     * always face against face, never face against cost — which is why §2.5
+     * keeps the ₹5 IMPS fee out of the cost basis and why this figure is recorded
+     * rather than assumed equal to the cost-side balance.
      */
     @Query(value = "SELECT COALESCE(SUM(FACE_DELTA), 0) FROM acc_float_movement "
             + "WHERE ACCOUNT_CODE = :code", nativeQuery = true)

@@ -56,10 +56,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is a generated STORED column that only the database computes. H2 has none of
  * them.
  *
- * <p>Flyway runs to <b>34</b>, because {@code INC_SUNDRY_SHOP} is what V34 added
+ * <p>Flyway runs to <b>38</b>, because {@code INC_SUNDRY_SHOP} is what V34 added
  * and it is the only {@code INCOME} account with {@code ALLOW_MANUAL = TRUE} —
  * without it {@code direction: "IN"} has no account it can legally name and two
- * of artboard 9's four buttons cannot be tested at all.
+ * of artboard 9's four buttons cannot be tested at all. ⚠ Raised 34 -&gt; 38 for
+ * {@code FLOAT_FACE_ADJUSTMENT} (V38, log §24/§25) — V35/V36/V37 are
+ * structural/metadata only (opening-balance prerequisites, TV-connection
+ * columns, a FLOAT_PATTERN update) and post nothing, so raising the target this
+ * far does not disturb any existing assertion here.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @DataJpaTest
@@ -104,10 +108,11 @@ class LedgerCloseServiceTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        // 34, matching spring.flyway.target. The cap moved 33 -> 34 with the
-        // owner's decision of 2026-11-02 for INC_SUNDRY_SHOP and nothing else;
-        // V35/V36 are S6's opening balances (local-dev/OWNER-GATE.md).
-        registry.add("spring.flyway.target", () -> "34");
+        // 38, matching spring.flyway.target (log §24/§25: V38 seeds
+        // FLOAT_FACE_ADJUSTMENT). V35-V37 are S6/S7's opening balances, TV
+        // connection columns, and the BONUS_TOPUP FLOAT_PATTERN update
+        // (local-dev/OWNER-GATE.md) — none of them post anything.
+        registry.add("spring.flyway.target", () -> "38");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
@@ -837,6 +842,170 @@ class LedgerCloseServiceTest {
         }
 
         @Test
+        @DisplayName("⚠ FACE_ADJUSTMENT fires even though the cost variance is zero")
+        void floatFaceAdjustment() {
+            // No takings posted against FLOAT_ARTL at all, so countedAmount
+            // (0.00) matches its ledger balance (0.00) exactly — the cost
+            // variance is zero, which is exactly the case resolveExplanation's
+            // own "count matches exactly" check would refuse. Proves
+            // FACE_ADJUSTMENT is routed around that check (log §24/§25).
+            seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
+
+            ReconciliationResponse closed = service.closeAccount("FLOAT_ARTL",
+                    new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                            new BigDecimal("5200.00"),
+                            "portal read 5200, books show 5260 after a mis-entered topup split",
+                            new ExplainedVariance(VarianceDirection.OUT, null,
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("60.00"))),
+                    null);
+
+            assertEquals(new BigDecimal("0.00"), closed.varianceAmount());
+            assertNull(closed.varianceVoucherId(),
+                    "no cost-side variance voucher: the cost variance was zero, and "
+                            + "FACE_ADJUSTMENT never explains that side");
+            assertEquals(new BigDecimal("5200.00"), closed.faceCounted());
+            assertEquals(new BigDecimal("5260.00"), closed.faceLedger(),
+                    "the pre-correction figure, same ordering principle as LEDGER_AMOUNT");
+
+            Long faceAdjVoucherId = faceAdjustmentVoucherId("FLOAT_ARTL", TODAY);
+            assertEquals("JOURNAL", voucherType(faceAdjVoucherId));
+            assertEquals("ACCT_RECON:FLOAT_ARTL:" + TODAY + ":FACE_ADJ", key(faceAdjVoucherId));
+            assertEquals(new BigDecimal("60.00"), faceAdjustmentDr(faceAdjVoucherId));
+            assertEquals(new BigDecimal("60.00"), faceAdjustmentCr(faceAdjVoucherId),
+                    "both legs on the same account, for the same amount");
+            assertEquals(new BigDecimal("0.00"), balanceOf("FLOAT_FACE_ADJUSTMENT"),
+                    "washes to zero every time, by construction");
+            assertEquals(new BigDecimal("0.00"), balanceOf("FLOAT_ARTL"),
+                    "a pure face move never touches the float's own GL balance");
+            assertEquals(new BigDecimal("5200.00"), jdbc.queryForObject(
+                    "SELECT COALESCE(SUM(FACE_DELTA), 0) FROM acc_float_movement "
+                            + "WHERE ACCOUNT_CODE = ?", BigDecimal.class, "FLOAT_ARTL"),
+                    "the ADJUST row removes exactly the 60.00 drift");
+        }
+
+        @Test
+        @DisplayName("⚠ FACE_ADJUSTMENT refuses the portal-ahead direction, naming endpoint 19")
+        void faceAdjustmentRefusesPortalAhead() {
+            // faceLedger 4000 < faceCounted 4200: the portal shows MORE than the
+            // books, which already has a real fix (endpoint 19) — this mechanism
+            // only ever removes face.
+            seedFaceLedger("FLOAT_VI", "4000.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_VI",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("4200.00"), null,
+                                    new ExplainedVariance(VarianceDirection.OUT, null,
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("200.00"))),
+                            null))
+                    .getMessage().contains("endpoint 19"));
+        }
+
+        @Test
+        @DisplayName("FACE_ADJUSTMENT refuses direction IN even on a genuine books-ahead variance")
+        void faceAdjustmentDirectionMustBeOut() {
+            seedFaceLedger("FLOAT_RJIO", "5260.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_RJIO",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("5200.00"), null,
+                                    new ExplainedVariance(VarianceDirection.IN, null,
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("60.00"))),
+                            null))
+                    .getMessage().contains("direction OUT correction"));
+        }
+
+        @Test
+        @DisplayName("FACE_ADJUSTMENT's amount must equal the face variance exactly")
+        void faceAdjustmentAmountMustMatch() {
+            seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_ARTL",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("5200.00"), null,
+                                    new ExplainedVariance(VarianceDirection.OUT, null,
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("50.00"))),
+                            null))
+                    .getMessage().contains("must equal the face variance"));
+        }
+
+        @Test
+        @DisplayName("FACE_ADJUSTMENT is refused when faceCounted already matches the books")
+        void faceAdjustmentWithNoFaceVariance() {
+            seedFaceLedger("FLOAT_ARTL", "5200.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_ARTL",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("5200.00"), null,
+                                    new ExplainedVariance(VarianceDirection.OUT, null,
+                                            VarianceReason.FACE_ADJUSTMENT, new BigDecimal("0.00"))),
+                            null))
+                    .getMessage().contains("no face variance"));
+        }
+
+        @Test
+        @DisplayName("FACE_ADJUSTMENT is refused on a non-float account")
+        void faceAdjustmentIsFloatOnly() {
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("CASH_SAFE",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"), null, null,
+                                    new ExplainedVariance(VarianceDirection.OUT, null,
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("60.00"))),
+                            null))
+                    .getMessage().contains("FLOAT_PATTERN"));
+        }
+
+        @Test
+        @DisplayName("FACE_ADJUSTMENT refuses an accompanying accountCode — never both")
+        void faceAdjustmentRefusesNamedAccount() {
+            seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_ARTL",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("5200.00"), null,
+                                    new ExplainedVariance(VarianceDirection.OUT, "INC_SUNDRY_SHOP",
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("60.00"))),
+                            null))
+                    .getMessage().contains("never both"));
+        }
+
+        @Test
+        @DisplayName("over the Rs 200 threshold, FACE_ADJUSTMENT needs a non-blank note")
+        void faceAdjustmentOverThresholdNeedsNote() {
+            seedFaceLedger("FLOAT_VI", "4500.00", TODAY);
+
+            assertTrue(assertThrows(LedgerPostingException.class,
+                    () -> service.closeAccount("FLOAT_VI",
+                            new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                                    new BigDecimal("4000.00"), null,
+                                    new ExplainedVariance(VarianceDirection.OUT, null,
+                                            VarianceReason.FACE_ADJUSTMENT,
+                                            new BigDecimal("500.00"))),
+                            null))
+                    .getMessage().contains("needs a"),
+                    "no note, and the drift (500.00) is over the 200.00 threshold");
+
+            // Nothing from the refused attempt persisted (the transaction rolled
+            // back), so the same close can be retried with a note.
+            ReconciliationResponse closed = service.closeAccount("FLOAT_VI",
+                    new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                            new BigDecimal("4000.00"), "verified against the portal screenshot",
+                            new ExplainedVariance(VarianceDirection.OUT, null,
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("500.00"))),
+                    null);
+            assertEquals(new BigDecimal("4000.00"), closed.faceCounted());
+        }
+
+        @Test
         @DisplayName("faceCounted defaults to countedAmount, and FACE_LEDGER is derived")
         void floatFaceFigures() {
             ReconciliationResponse closed = service.closeAccount("FLOAT_RJIO",
@@ -1053,6 +1222,47 @@ class LedgerCloseServiceTest {
         return jdbc.queryForObject("SELECT CR_AMOUNT FROM acc_voucher_line "
                 + "WHERE VOUCHER_ID = ? AND ACCOUNT_CODE = ?",
                 BigDecimal.class, voucherId, accountCode);
+    }
+
+    /**
+     * FACE_ADJUSTMENT's wash voucher carries TWO lines on the SAME account, so
+     * {@link #dr}/{@link #cr} (one row per account code) cannot tell them apart;
+     * these pick the leg by which amount is nonzero instead.
+     */
+    private BigDecimal faceAdjustmentDr(Long voucherId) {
+        return jdbc.queryForObject("SELECT DR_AMOUNT FROM acc_voucher_line "
+                + "WHERE VOUCHER_ID = ? AND ACCOUNT_CODE = ? AND DR_AMOUNT > 0",
+                BigDecimal.class, voucherId, "FLOAT_FACE_ADJUSTMENT");
+    }
+
+    private BigDecimal faceAdjustmentCr(Long voucherId) {
+        return jdbc.queryForObject("SELECT CR_AMOUNT FROM acc_voucher_line "
+                + "WHERE VOUCHER_ID = ? AND ACCOUNT_CODE = ? AND CR_AMOUNT > 0",
+                BigDecimal.class, voucherId, "FLOAT_FACE_ADJUSTMENT");
+    }
+
+    private Long faceAdjustmentVoucherId(String accountCode, LocalDate reconDate) {
+        return jdbc.queryForObject("SELECT VOUCHER_ID FROM acc_voucher WHERE IDEMPOTENCY_KEY = ?",
+                Long.class, "ACCT_RECON:" + accountCode + ":" + reconDate + ":FACE_ADJ");
+    }
+
+    /**
+     * Gives a float some face-side history with no real cash event behind it —
+     * an {@code ADJUST} row (same movement type as
+     * {@code OpeningBalanceService}'s own seed, and {@code ck_fmov_topup} would
+     * refuse {@code TOPUP} here since it needs a {@code BATCH_ID}) referencing
+     * an unrelated, otherwise-irrelevant real voucher (the FK
+     * {@code acc_float_movement.VOUCHER_ID} just needs one to exist). Lets a
+     * test set {@code faceLedgerOf(accountCode)} directly without going through
+     * the real top-up endpoint.
+     */
+    private void seedFaceLedger(String accountCode, String faceDelta, LocalDate on) {
+        long voucherId = postTakings("CASH_RECHARGE", "INC_RCHG_COMM", "1.00", on);
+        jdbc.update("INSERT INTO acc_float_movement "
+                + "(ACCOUNT_CODE, MOVEMENT_TYPE, FACE_DELTA, COST_DELTA, VOUCHER_ID, MOVED_AT) "
+                + "VALUES (?, 'ADJUST', ?, ?, ?, ?)",
+                accountCode, new BigDecimal(faceDelta), new BigDecimal(faceDelta), voucherId,
+                on.atTime(9, 0));
     }
 
     private BigDecimal variance(String accountCode) {

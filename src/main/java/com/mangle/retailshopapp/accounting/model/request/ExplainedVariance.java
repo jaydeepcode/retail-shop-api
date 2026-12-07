@@ -29,11 +29,14 @@ import jakarta.validation.constraints.Size;
  *                      {@code INCOME} with {@code ALLOW_MANUAL = TRUE} when
  *                      {@code IN}. Omitted when {@code reason} is given.
  * @param reason        a named posting whose accounts are fixed, so no account
- *                      code is typed. {@code RATE_CORRECTION} is the only one,
- *                      and only on a float through endpoint 4 — see
- *                      {@link ReconciliationRequest}.
- * @param amount        must equal the computed variance exactly; a partial
- *                      explanation is refused rather than split
+ *                      code is typed. {@code RATE_CORRECTION} and
+ *                      {@code FACE_ADJUSTMENT} are the two, and both only on a
+ *                      float through endpoint 4 — see {@link ReconciliationRequest}.
+ * @param amount        must equal the computed variance exactly for
+ *                      {@code RATE_CORRECTION} and the unnamed/accountCode path;
+ *                      for {@code FACE_ADJUSTMENT} it is checked against the
+ *                      FACE-side variance instead (log §24/§25) — a partial
+ *                      explanation is refused rather than split either way
  */
 public record ExplainedVariance(
         @NotNull(message = "an explained variance needs a direction: IN or OUT")
@@ -81,7 +84,26 @@ public record ExplainedVariance(
          * float drift together, <b>because both errors are the same rupee
          * amount</b> — which is itself the check that the correction is right.
          */
-        RATE_CORRECTION
+        RATE_CORRECTION,
+
+        /**
+         * The books show MORE face than the operator portal does (the opposite
+         * direction already has a real fix — entering the missed top-up through
+         * endpoint 19 — and is refused here, log §24/§25). Validated against the
+         * FACE-side variance ({@code faceLedgerOf(code) − faceCounted}), never
+         * the cost-side one {@code RATE_CORRECTION} uses — the two are
+         * independent numbers, and this one can apply even when the cost side
+         * matches exactly.
+         *
+         * <p>Posts a zero-cost-impact {@code ADJUST} row on
+         * {@code acc_float_movement} ({@code COST_DELTA = 0}, so the float's own
+         * GL balance never moves) plus a wash {@code JOURNAL},
+         * {@code Dr FLOAT_FACE_ADJUSTMENT / Cr FLOAT_FACE_ADJUSTMENT} for the same
+         * amount — required only because every movement needs a real, balanced
+         * voucher; it nets to zero and moves nothing real. Above a rupee
+         * threshold, {@code note} must be non-blank.
+         */
+        FACE_ADJUSTMENT
     }
 
     public boolean isIn() {
