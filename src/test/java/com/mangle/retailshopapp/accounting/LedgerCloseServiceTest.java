@@ -1146,6 +1146,28 @@ class LedgerCloseServiceTest {
             assertEquals(LocalDateTime.of(TODAY, java.time.LocalTime.of(20, 40)),
                     after.lastClosedAt(), "when the drawer was physically emptied");
         }
+
+        @Test
+        @DisplayName("⚠ a float's live faceLedger comes back on the preview, read before any "
+                + "close call — a screen has no other way to learn it ahead of the once-a-day "
+                + "POST (log §25/§26)")
+        void floatFaceLedgerOnPreview() {
+            seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
+
+            ClosePreviewResponse.AccountPreview artl = accountOf(service.preview(), "FLOAT_ARTL");
+
+            assertEquals(new BigDecimal("5260.00"), artl.faceLedger(),
+                    "the exact figure closeAccount itself would compute the variance against");
+        }
+
+        @Test
+        @DisplayName("faceLedger is null for a non-float account, never a stray 0.00")
+        void faceLedgerNullOffFloat() {
+            ClosePreviewResponse.AccountPreview safe = accountOf(service.preview(), "CASH_SAFE");
+
+            assertNull(safe.faceLedger(),
+                    "CASH_SAFE has no FLOAT_PATTERN, so there is no face ledger to report");
+        }
     }
 
     @Nested
@@ -1199,6 +1221,12 @@ class LedgerCloseServiceTest {
     private static ClosePreviewResponse.PoolPreview poolOf(ClosePreviewResponse preview,
                                                            String poolCode) {
         return preview.pools().stream().filter(p -> p.poolCode().equals(poolCode))
+                .findFirst().orElseThrow();
+    }
+
+    private static ClosePreviewResponse.AccountPreview accountOf(ClosePreviewResponse preview,
+                                                                  String accountCode) {
+        return preview.accounts().stream().filter(a -> a.accountCode().equals(accountCode))
                 .findFirst().orElseThrow();
     }
 

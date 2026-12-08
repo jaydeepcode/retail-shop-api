@@ -66,11 +66,30 @@ public record ClosePreviewResponse(List<PoolPreview> pools, List<AccountPreview>
             BigDecimal derivedBalance) {
     }
 
-    /** A reconcilable account that closes on its own, through endpoint 4. */
+    /**
+     * A reconcilable account that closes on its own, through endpoint 4.
+     *
+     * @param derivedBalance the cost-side GL balance — never what a float's face
+     *                       comparison is checked against, see {@code faceLedger}
+     * @param faceLedger     a float's face-side figure, {@code SUM(FACE_DELTA)}
+     *                       (same query {@code closeAccount} itself uses,
+     *                       {@code AccBalanceRepository.faceLedgerOf}), read live
+     *                       so a screen can show the portal-vs-books drift
+     *                       <b>before</b> the once-a-day close call that would
+     *                       otherwise be the only way to learn it (log §25 found
+     *                       this gap while building the UI: endpoint 4 is
+     *                       strictly one call per account per day, so a screen
+     *                       that posted an unexplained check first and only then
+     *                       tried to post {@code FACE_ADJUSTMENT} in a second
+     *                       call would just get the first call's row back on a
+     *                       409, silently dropping the correction). {@code null}
+     *                       for a non-float account.
+     */
     public record AccountPreview(
             String accountCode,
             String displayName,
             BigDecimal derivedBalance,
+            BigDecimal faceLedger,
             LocalDateTime lastClosedAt,
             LocalDate lastReconDate) {
     }
