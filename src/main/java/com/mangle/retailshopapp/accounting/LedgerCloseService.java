@@ -232,10 +232,12 @@ public class LedgerCloseService {
                 byPool.computeIfAbsent(a.getCashPool(), k -> new ArrayList<>()).add(a);
             } else {
                 AccReconciliation last = newest.get(a.getAccountCode());
+                boolean isFloat = a.getFloatPattern() != null;
                 singles.add(new ClosePreviewResponse.AccountPreview(
                         a.getAccountCode(),
                         a.getDisplayName(),
                         derived.get(a.getAccountCode()),
+                        isFloat ? paise(balances.faceLedgerOf(a.getAccountCode())) : null,
                         last == null ? null : last.getClosedAt(),
                         last == null ? null : last.getReconDate()));
             }
