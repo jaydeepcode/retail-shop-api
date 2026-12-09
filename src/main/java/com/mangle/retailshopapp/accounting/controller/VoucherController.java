@@ -1,20 +1,26 @@
 package com.mangle.retailshopapp.accounting.controller;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.security.Principal;
+import java.time.LocalDate;
 import java.util.function.Supplier;
 
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.mangle.retailshopapp.accounting.ManualVoucherService;
+import com.mangle.retailshopapp.accounting.ManualVoucherService.ExpectedCostPaid;
 import com.mangle.retailshopapp.accounting.model.request.ContraRequest;
 import com.mangle.retailshopapp.accounting.model.request.JournalRequest;
 import com.mangle.retailshopapp.accounting.model.request.PaymentRequest;
@@ -157,6 +163,28 @@ public class VoucherController {
 
         return created(idempotencyKey,
                 () -> vouchers.postPurchase(request, idempotencyKey, staffIdOf(principal)));
+    }
+
+    /**
+     * A read-only preview of what {@code costPaid} should be for a given
+     * {@code amount} on this float, straight from {@code acc_commission_rate} —
+     * never enforced, only shown, so a screen can catch a typo (a real
+     * {@code costPaid} of 100 meant to be 1000 posted with nothing to catch it
+     * until submit) before the purchase itself is posted. Reuses the exact
+     * same lookup and formula {@code postPurchase}'s own cross-check uses, so
+     * the two can never drift apart.
+     *
+     * <p>{@code asOf} defaults to today — the rate that applies right now,
+     * since this is read before anything is dated.
+     */
+    @GetMapping("/purchases/expected-cost")
+    public ExpectedCostPaid expectedCost(
+            @RequestParam String floatAccountCode,
+            @RequestParam BigDecimal amount,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOf) {
+
+        return vouchers.expectedCostPaid(floatAccountCode, amount, asOf);
     }
 
     // ------------------------------------------------------------------

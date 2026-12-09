@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,8 @@ import com.mangle.retailshopapp.accounting.repo.AccFloatBatchRepository;
 import com.mangle.retailshopapp.accounting.repo.AccFloatMovementRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
+import com.mangle.retailshopapp.recharge.model.AccCommissionRate;
+import com.mangle.retailshopapp.recharge.repo.AccCommissionRateRepository;
 import com.mangle.retailshopapp.settings.SettingService;
 
 /**
@@ -108,11 +111,26 @@ public class ManualVoucherService {
     /** Scale 2, for the reason {@code LedgerCloseService.ZERO} gives. */
     private static final BigDecimal ZERO = new BigDecimal("0.00");
 
+    /**
+     * Above this many percentage points of deviation between a {@code
+     * BONUS_TOPUP} purchase's implied bonus ratio and {@code
+     * acc_commission_rate}'s own configured rate, a narration explaining the
+     * deviation is required — same shape as {@code
+     * LedgerCloseService.FACE_ADJUSTMENT_NOTE_THRESHOLD}. Found this session: a
+     * {@code costPaid} of 100 typed for an intended 1000 (amount 1030) posted
+     * silently, because nothing compared the entered figure against anything —
+     * {@code computeConsumption} never reads this rate for a bonus float's
+     * actual commission math, but it is still the one existing record of what a
+     * plausible deal looks like, and a typo produces a ratio wildly off it.
+     */
+    private static final BigDecimal BONUS_RATIO_DEVIATION_NOTE_THRESHOLD = new BigDecimal("1.00");
+
     private final AccAccountRepository accounts;
     private final AccVoucherRepository vouchers;
     private final AccVoucherLineRepository voucherLines;
     private final AccFloatBatchRepository floatBatches;
     private final AccFloatMovementRepository floatMovements;
+    private final AccCommissionRateRepository commissionRates;
     private final LedgerPostingService postings;
     private final SettingService settings;
     private final Clock clock;
@@ -122,6 +140,7 @@ public class ManualVoucherService {
                                 AccVoucherLineRepository voucherLines,
                                 AccFloatBatchRepository floatBatches,
                                 AccFloatMovementRepository floatMovements,
+                                AccCommissionRateRepository commissionRates,
                                 LedgerPostingService postings,
                                 SettingService settings,
                                 Clock clock) {
@@ -130,6 +149,7 @@ public class ManualVoucherService {
         this.voucherLines = voucherLines;
         this.floatBatches = floatBatches;
         this.floatMovements = floatMovements;
+        this.commissionRates = commissionRates;
         this.postings = postings;
         this.settings = settings;
         this.clock = clock;
@@ -406,6 +426,8 @@ public class ManualVoucherService {
                     "costPaid (" + costPaid + ") exceeds amount (" + amount + ") on "
                             + wallet.getAccountCode() + ": the bonus adds face for the same cash, "
                             + "so cost paid cannot be more than the face credited.");
+            requireBonusRatioPlausible(wallet, amount, costPaid, request.voucherDate(),
+                    request.narration());
         } else {
             costPaid = request.costPaid() == null ? amount : paise(request.costPaid());
             require(costPaid.compareTo(amount) == 0,
@@ -486,6 +508,120 @@ public class ManualVoucherService {
         movement.setVoucherId(voucherId);
         movement.setMovedAt(now);
         floatMovements.saveAndFlush(movement);
+    }
+
+    /**
+     * Cross-checks a {@code BONUS_TOPUP} purchase's implied bonus ratio — never
+     * used to compute it, only to catch a figure that is implausibly far from
+     * {@code acc_commission_rate}'s own row for this operator's {@code DIRECT}
+     * route. Deliberately not a default: {@code postPurchase}'s own rule is that
+     * {@code costPaid} has no default that is not a silent guess, and computing
+     * one here even as a fallback would be exactly that guess. This only
+     * compares what was actually entered against what the operator's own rate
+     * card implies, and asks for a reason when they disagree by more than
+     * {@link #BONUS_RATIO_DEVIATION_NOTE_THRESHOLD} percentage points.
+     *
+     * <p>Silently skipped when the operator has no configured rate at all — this
+     * is a plausibility check against an existing record, not a new requirement
+     * that one exist.
+     */
+    private void requireBonusRatioPlausible(AccAccount wallet, BigDecimal amount,
+                                            BigDecimal costPaid, LocalDate voucherDate,
+                                            String narration) {
+        Optional<AccCommissionRate> configured = lookupDirectRate(wallet, amount, voucherDate);
+        if (configured.isEmpty()) {
+            return;
+        }
+
+        BigDecimal impliedRate = BigDecimal.ONE.subtract(
+                costPaid.divide(amount, 8, RoundingMode.HALF_UP));
+        BigDecimal configuredRate = configured.get().rateAsFraction();
+        BigDecimal deviationPoints = impliedRate.subtract(configuredRate).abs()
+                .multiply(new BigDecimal("100"));
+
+        if (deviationPoints.compareTo(BONUS_RATIO_DEVIATION_NOTE_THRESHOLD) > 0) {
+            require(narration != null && !narration.isBlank(),
+                    "costPaid (" + costPaid + ") on amount (" + amount + ") implies a bonus of "
+                            + impliedRate.multiply(new BigDecimal("100")).setScale(2, RoundingMode.HALF_UP)
+                            + "%, which differs from " + wallet.getOperatorCode() + "'s configured "
+                            + configuredRate.multiply(new BigDecimal("100")).setScale(2, RoundingMode.HALF_UP)
+                            + "% by more than " + BONUS_RATIO_DEVIATION_NOTE_THRESHOLD + " percentage "
+                            + "points — a narration explaining the deviation is required before "
+                            + "this posts.");
+        }
+    }
+
+    /**
+     * {@code GET /vouchers/purchases/expected-cost}'s whole job: the same
+     * lookup and formula {@link #requireBonusRatioPlausible} cross-checks
+     * against, read instead of enforced, so a screen can show the figure
+     * before a staff member types a wrong one rather than find out after
+     * posting it — found worth building live, the same session a real
+     * {@code costPaid} of 100 (meant to be 1000) posted with nothing to catch
+     * it until submit.
+     *
+     * <p>Never a default for {@code costPaid} itself — same reasoning as
+     * {@link #requireBonusRatioPlausible}'s own javadoc. This is a suggestion
+     * a caller reads and may ignore, not a value this service ever assumes.
+     *
+     * @param asOf null means today, read from this service's own clock —
+     *             never the caller's, same discipline as everywhere else
+     *             here a date matters
+     */
+    public ExpectedCostPaid expectedCostPaid(String floatAccountCode, BigDecimal amount,
+                                             LocalDate asOf) {
+        AccAccount wallet = requireKnownAccount(floatAccountCode);
+        asOf = asOf == null ? LocalDate.now(clock) : asOf;
+        require(wallet.getFloatPattern() != null,
+                wallet.getAccountCode() + " is not a float account: it has no FLOAT_PATTERN, "
+                        + "which is what makes an account a wallet (V21).");
+        BigDecimal positiveAmount = requirePositive(amount, "amount");
+
+        Optional<AccCommissionRate> configured = lookupDirectRate(wallet, positiveAmount, asOf);
+        if (configured.isEmpty()) {
+            return new ExpectedCostPaid(wallet.getAccountCode(), wallet.getOperatorCode(),
+                    null, null);
+        }
+
+        AccCommissionRate rate = configured.get();
+        BigDecimal expected = positiveAmount
+                .multiply(BigDecimal.ONE.subtract(rate.rateAsFraction()))
+                .setScale(2, RoundingMode.HALF_UP);
+        return new ExpectedCostPaid(wallet.getAccountCode(), wallet.getOperatorCode(),
+                rate.getRatePct(), expected);
+    }
+
+    /**
+     * {@code acc_commission_rate}'s row for this float's operator on the
+     * {@code DIRECT} route — the one route a {@code BONUS_TOPUP} wallet's
+     * operator sells through (V37, log §18/§19), matching {@code
+     * RefRechargeRoute}'s own mapping (FLOAT_&lt;operatorCode&gt; &lt;-&gt;
+     * route DIRECT). Empty whenever there is nothing to compare against: no
+     * operator on the account at all, or no rate on file for it.
+     */
+    private Optional<AccCommissionRate> lookupDirectRate(AccAccount wallet, BigDecimal amount,
+                                                          LocalDate asOf) {
+        if (wallet.getOperatorCode() == null) {
+            return Optional.empty();
+        }
+        List<AccCommissionRate> found = commissionRates.lookup(wallet.getOperatorCode(),
+                "DIRECT", "*", amount, asOf, PageRequest.of(0, 1));
+        return found.isEmpty() ? Optional.empty() : Optional.of(found.get(0));
+    }
+
+    /**
+     * @param floatAccountCode the wallet asked about
+     * @param operatorCode     null when the account carries none (e.g. {@code
+     *                         FLOAT_A1TOPUP}, a pooled float with no single
+     *                         operator) — nothing below can be computed then
+     * @param ratePct          {@code acc_commission_rate.RATE_PCT} as seeded —
+     *                         a percentage, e.g. {@code 3.000000} means 3%; null
+     *                         when the operator has no rate on file
+     * @param expectedCostPaid {@code amount × (1 − ratePct/100)}, rounded to
+     *                         the paisa; null whenever ratePct is
+     */
+    public record ExpectedCostPaid(String floatAccountCode, String operatorCode,
+                                   BigDecimal ratePct, BigDecimal expectedCostPaid) {
     }
 
     // ==================================================================
