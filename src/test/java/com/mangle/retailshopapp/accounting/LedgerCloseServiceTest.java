@@ -879,7 +879,10 @@ class LedgerCloseServiceTest {
             assertEquals(new BigDecimal("0.00"), balanceOf("FLOAT_FACE_ADJUSTMENT"),
                     "washes to zero every time, by construction");
             assertEquals(new BigDecimal("0.00"), balanceOf("FLOAT_ARTL"),
-                    "a pure face move never touches the float's own GL balance");
+                    "ledger was already 0.00 before this close, so preserving WA (log §26, "
+                            + "revised) still gives newCost = 0.00 - see "
+                            + "faceAdjustmentAlwaysPreservesWeightedAverage for the general case, "
+                            + "where cost is NOT left untouched");
             assertEquals(new BigDecimal("5200.00"), jdbc.queryForObject(
                     "SELECT COALESCE(SUM(FACE_DELTA), 0) FROM acc_float_movement "
                             + "WHERE ACCOUNT_CODE = ?", BigDecimal.class, "FLOAT_ARTL"),
@@ -887,42 +890,46 @@ class LedgerCloseServiceTest {
         }
 
         @Test
-        @DisplayName("⚠ log §26: a correction that would push WA above 1.0 writes down the excess")
-        void faceAdjustmentWritesDownExcessCost() {
-            // The float's own GL balance really did receive 1901.00 of cost —
-            // through the real posting service, not seedFaceLedger's backdoor —
-            // so closing it at the same figure leaves the cost-side variance at
-            // zero and isolates FACE_ADJUSTMENT's own effect.
-            postTakings("FLOAT_ARTL", "INC_RCHG_COMM", "1901.00", TODAY);
-            seedFaceLedger("FLOAT_ARTL", "1960.00", TODAY);
+        @DisplayName("⚠ log §26 (revised): every correction preserves WA, not just one crossing 1.0")
+        void faceAdjustmentAlwaysPreservesWeightedAverage() {
+            // A clean WA = 0.97 (970.00 cost / 1000.00 face), through the real
+            // posting service, not seedFaceLedger's backdoor — so closing at the
+            // same cost figure leaves the cost-side variance at zero and isolates
+            // FACE_ADJUSTMENT's own effect. Nowhere near WA = 1.0: the old rule
+            // would have written down nothing at all here.
+            postTakings("FLOAT_ARTL", "INC_RCHG_COMM", "970.00", TODAY);
+            seedFaceLedger("FLOAT_ARTL", "1000.00", TODAY);
 
             ReconciliationResponse closed = service.closeAccount("FLOAT_ARTL",
-                    new ReconciliationRequest(TODAY, new BigDecimal("1901.00"),
-                            new BigDecimal("1896.00"),
-                            "portal read 1896, books show 1960 after a mis-entered topup split",
+                    new ReconciliationRequest(TODAY, new BigDecimal("970.00"),
+                            new BigDecimal("900.00"),
+                            "portal read 900, books show 1000 after a mis-entered topup split",
                             new ExplainedVariance(VarianceDirection.OUT, null,
-                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("64.00"))),
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("100.00"))),
                     null);
 
             assertEquals(new BigDecimal("0.00"), closed.varianceAmount(),
                     "the cost side matches exactly; only the face side is being corrected");
 
             Long faceAdjVoucherId = faceAdjustmentVoucherId("FLOAT_ARTL", TODAY);
-            assertEquals(new BigDecimal("64.00"), faceAdjustmentDr(faceAdjVoucherId));
-            assertEquals(new BigDecimal("64.00"), faceAdjustmentCr(faceAdjVoucherId),
+            assertEquals(new BigDecimal("100.00"), faceAdjustmentDr(faceAdjVoucherId));
+            assertEquals(new BigDecimal("100.00"), faceAdjustmentCr(faceAdjVoucherId),
                     "the wash pair still carries the full face variance, unchanged");
 
-            // 1901.00 (cost) - 1896.00 (faceCounted, what the face ledger becomes)
-            // = 5.00: the real loss the mis-entered topup was always hiding.
-            assertEquals(new BigDecimal("5.00"), dr(faceAdjVoucherId, "LOSS_FLOAT_ADJUSTMENT"));
-            assertEquals(new BigDecimal("5.00"), cr(faceAdjVoucherId, "FLOAT_ARTL"));
+            // WA = 970.00/1000.00 = 0.97 exactly. Preserving it at the new face
+            // (900.00) means cost must land at 900.00 x 0.97 = 873.00, so the
+            // write-down is 970.00 - 873.00 = 97.00 - NOT 100.00 (that would zero
+            // WA out) and NOT 0.00 (that would leave WA to drift upward, which is
+            // the whole defect this revision closes).
+            assertEquals(new BigDecimal("97.00"), dr(faceAdjVoucherId, "LOSS_FLOAT_ADJUSTMENT"));
+            assertEquals(new BigDecimal("97.00"), cr(faceAdjVoucherId, "FLOAT_ARTL"));
 
-            assertEquals(new BigDecimal("1896.00"), balanceOf("FLOAT_ARTL"),
-                    "WA is restored to exactly 1.0 (1896.00 cost / 1896.00 face) going forward");
-            assertEquals(new BigDecimal("5.00"), balanceOf("LOSS_FLOAT_ADJUSTMENT"),
+            assertEquals(new BigDecimal("873.00"), balanceOf("FLOAT_ARTL"),
+                    "873.00 / 900.00 = 0.97 - the SAME WA as before the correction");
+            assertEquals(new BigDecimal("97.00"), balanceOf("LOSS_FLOAT_ADJUSTMENT"),
                     "the write-down is real and visible, not washed away");
 
-            assertEquals(new BigDecimal("-5.00"), jdbc.queryForObject(
+            assertEquals(new BigDecimal("-97.00"), jdbc.queryForObject(
                     "SELECT COST_DELTA FROM acc_float_movement WHERE ACCOUNT_CODE = ? "
                             + "AND VOUCHER_ID = ? AND FACE_DELTA = 0",
                     BigDecimal.class, "FLOAT_ARTL", faceAdjVoucherId),
@@ -930,10 +937,36 @@ class LedgerCloseServiceTest {
         }
 
         @Test
-        @DisplayName("a correction that does not cross WA = 1.0 writes down nothing extra")
-        void faceAdjustmentBelowOneWritesDownNothing() {
-            // Mirrors floatFaceAdjustment(): ledger (0.00) is already well below
-            // faceCounted (5200.00), so no write-down should ever post.
+        @DisplayName("a float already above WA = 1.0 from damage predating this fix is capped at parity, not preserved broken")
+        void faceAdjustmentCapsAlreadyBrokenWeightedAverageAtOne() {
+            // The exact real-world figures found live on 3306: FLOAT_ARTL at
+            // 2201.00 cost / 2196.00 face, WA = 1.0023 - already broken by a PRIOR
+            // correction, before this float ever sees the revised logic. A new
+            // correction must not just preserve that broken ratio forever.
+            postTakings("FLOAT_ARTL", "INC_RCHG_COMM", "2201.00", TODAY);
+            seedFaceLedger("FLOAT_ARTL", "2196.00", TODAY);
+
+            service.closeAccount("FLOAT_ARTL",
+                    new ReconciliationRequest(TODAY, new BigDecimal("2201.00"),
+                            new BigDecimal("2100.00"), null,
+                            new ExplainedVariance(VarianceDirection.OUT, null,
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("96.00"))),
+                    null);
+
+            // Preserving WA = 1.0023 as-is would give 2100.00 x 1.0023 = 2104.90;
+            // capped at 1.0 instead gives exactly 2100.00 - the float is fixed,
+            // not just carried forward broken.
+            assertEquals(new BigDecimal("2100.00"), balanceOf("FLOAT_ARTL"),
+                    "capped at WA = 1.0 exactly: 2100.00 / 2100.00");
+            assertEquals(new BigDecimal("101.00"), balanceOf("LOSS_FLOAT_ADJUSTMENT"),
+                    "2201.00 - 2100.00 = 101.00, same shape as the original boundary-only rule");
+        }
+
+        @Test
+        @DisplayName("a zero-cost float writes down nothing, since there is nothing to preserve")
+        void faceAdjustmentOnZeroCostFloatWritesDownNothing() {
+            // Degenerate case: ledger is already 0.00, so WA is 0 and preserving
+            // it at any new face still gives newCost = 0.00 - nothing to post.
             seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
 
             service.closeAccount("FLOAT_ARTL",
