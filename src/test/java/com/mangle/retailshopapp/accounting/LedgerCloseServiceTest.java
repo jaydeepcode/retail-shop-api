@@ -56,14 +56,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is a generated STORED column that only the database computes. H2 has none of
  * them.
  *
- * <p>Flyway runs to <b>38</b>, because {@code INC_SUNDRY_SHOP} is what V34 added
+ * <p>Flyway runs to <b>39</b>, because {@code INC_SUNDRY_SHOP} is what V34 added
  * and it is the only {@code INCOME} account with {@code ALLOW_MANUAL = TRUE} —
  * without it {@code direction: "IN"} has no account it can legally name and two
  * of artboard 9's four buttons cannot be tested at all. ⚠ Raised 34 -&gt; 38 for
  * {@code FLOAT_FACE_ADJUSTMENT} (V38, log §24/§25) — V35/V36/V37 are
  * structural/metadata only (opening-balance prerequisites, TV-connection
  * columns, a FLOAT_PATTERN update) and post nothing, so raising the target this
- * far does not disturb any existing assertion here.
+ * far does not disturb any existing assertion here. Raised 38 -&gt; 39 for
+ * {@code LOSS_FLOAT_ADJUSTMENT} (V39, log §26) — the account a
+ * {@code FACE_ADJUSTMENT} write-down posts against.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @DataJpaTest
@@ -108,11 +110,12 @@ class LedgerCloseServiceTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        // 38, matching spring.flyway.target (log §24/§25: V38 seeds
-        // FLOAT_FACE_ADJUSTMENT). V35-V37 are S6/S7's opening balances, TV
-        // connection columns, and the BONUS_TOPUP FLOAT_PATTERN update
-        // (local-dev/OWNER-GATE.md) — none of them post anything.
-        registry.add("spring.flyway.target", () -> "38");
+        // 39, matching spring.flyway.target (log §24/§25: V38 seeds
+        // FLOAT_FACE_ADJUSTMENT; log §26: V39 seeds LOSS_FLOAT_ADJUSTMENT).
+        // V35-V37 are S6/S7's opening balances, TV connection columns, and the
+        // BONUS_TOPUP FLOAT_PATTERN update (local-dev/OWNER-GATE.md) — none of
+        // them post anything.
+        registry.add("spring.flyway.target", () -> "39");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
@@ -881,6 +884,71 @@ class LedgerCloseServiceTest {
                     "SELECT COALESCE(SUM(FACE_DELTA), 0) FROM acc_float_movement "
                             + "WHERE ACCOUNT_CODE = ?", BigDecimal.class, "FLOAT_ARTL"),
                     "the ADJUST row removes exactly the 60.00 drift");
+        }
+
+        @Test
+        @DisplayName("⚠ log §26: a correction that would push WA above 1.0 writes down the excess")
+        void faceAdjustmentWritesDownExcessCost() {
+            // The float's own GL balance really did receive 1901.00 of cost —
+            // through the real posting service, not seedFaceLedger's backdoor —
+            // so closing it at the same figure leaves the cost-side variance at
+            // zero and isolates FACE_ADJUSTMENT's own effect.
+            postTakings("FLOAT_ARTL", "INC_RCHG_COMM", "1901.00", TODAY);
+            seedFaceLedger("FLOAT_ARTL", "1960.00", TODAY);
+
+            ReconciliationResponse closed = service.closeAccount("FLOAT_ARTL",
+                    new ReconciliationRequest(TODAY, new BigDecimal("1901.00"),
+                            new BigDecimal("1896.00"),
+                            "portal read 1896, books show 1960 after a mis-entered topup split",
+                            new ExplainedVariance(VarianceDirection.OUT, null,
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("64.00"))),
+                    null);
+
+            assertEquals(new BigDecimal("0.00"), closed.varianceAmount(),
+                    "the cost side matches exactly; only the face side is being corrected");
+
+            Long faceAdjVoucherId = faceAdjustmentVoucherId("FLOAT_ARTL", TODAY);
+            assertEquals(new BigDecimal("64.00"), faceAdjustmentDr(faceAdjVoucherId));
+            assertEquals(new BigDecimal("64.00"), faceAdjustmentCr(faceAdjVoucherId),
+                    "the wash pair still carries the full face variance, unchanged");
+
+            // 1901.00 (cost) - 1896.00 (faceCounted, what the face ledger becomes)
+            // = 5.00: the real loss the mis-entered topup was always hiding.
+            assertEquals(new BigDecimal("5.00"), dr(faceAdjVoucherId, "LOSS_FLOAT_ADJUSTMENT"));
+            assertEquals(new BigDecimal("5.00"), cr(faceAdjVoucherId, "FLOAT_ARTL"));
+
+            assertEquals(new BigDecimal("1896.00"), balanceOf("FLOAT_ARTL"),
+                    "WA is restored to exactly 1.0 (1896.00 cost / 1896.00 face) going forward");
+            assertEquals(new BigDecimal("5.00"), balanceOf("LOSS_FLOAT_ADJUSTMENT"),
+                    "the write-down is real and visible, not washed away");
+
+            assertEquals(new BigDecimal("-5.00"), jdbc.queryForObject(
+                    "SELECT COST_DELTA FROM acc_float_movement WHERE ACCOUNT_CODE = ? "
+                            + "AND VOUCHER_ID = ? AND FACE_DELTA = 0",
+                    BigDecimal.class, "FLOAT_ARTL", faceAdjVoucherId),
+                    "a second ADJUST row carries the cost-side write-down on its own");
+        }
+
+        @Test
+        @DisplayName("a correction that does not cross WA = 1.0 writes down nothing extra")
+        void faceAdjustmentBelowOneWritesDownNothing() {
+            // Mirrors floatFaceAdjustment(): ledger (0.00) is already well below
+            // faceCounted (5200.00), so no write-down should ever post.
+            seedFaceLedger("FLOAT_ARTL", "5260.00", TODAY);
+
+            service.closeAccount("FLOAT_ARTL",
+                    new ReconciliationRequest(TODAY, new BigDecimal("0.00"),
+                            new BigDecimal("5200.00"), null,
+                            new ExplainedVariance(VarianceDirection.OUT, null,
+                                    VarianceReason.FACE_ADJUSTMENT, new BigDecimal("60.00"))),
+                    null);
+
+            assertEquals(new BigDecimal("0.00"), balanceOf("LOSS_FLOAT_ADJUSTMENT"),
+                    "no write-down was due, so the account stays untouched");
+            assertEquals(0, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM acc_voucher_line WHERE ACCOUNT_CODE = ?",
+                    Integer.class, "LOSS_FLOAT_ADJUSTMENT"),
+                    "no leg at all, not a zero-amount one — a zero leg is illegal (§1.1)");
         }
 
         @Test
