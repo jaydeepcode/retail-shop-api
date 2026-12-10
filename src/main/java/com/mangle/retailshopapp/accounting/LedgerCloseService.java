@@ -138,6 +138,16 @@ public class LedgerCloseService {
     static final String FLOAT_FACE_ADJUSTMENT = "FLOAT_FACE_ADJUSTMENT";
 
     /**
+     * V39's real-balance account. A {@code FACE_ADJUSTMENT} that would
+     * otherwise leave a float's weighted-average cost ratio above 1.0 posts the
+     * excess here — {@code Dr LOSS_FLOAT_ADJUSTMENT / Cr <the float>} — rather
+     * than letting it surface as a negative, silently-dropped commission leg on
+     * some unrelated later sale (log §26). Unlike {@link #FLOAT_FACE_ADJUSTMENT},
+     * this account's balance is real and meant to move.
+     */
+    static final String LOSS_FLOAT_ADJUSTMENT = "LOSS_FLOAT_ADJUSTMENT";
+
+    /**
      * Above this, a {@code FACE_ADJUSTMENT} is refused unless {@code note} is
      * non-blank — owner decision 2026-12-07 (log §24/§25). Below or at it, no
      * note is required; there is no role gate, by the same decision, because a
@@ -513,8 +523,8 @@ public class LedgerCloseService {
         }
 
         if (isFaceAdjustment) {
-            postFaceAdjustment(account, faceVariance, request.explained(), request.note(),
-                    request.reconDate(), now, key, staffUserId);
+            postFaceAdjustment(account, faceVariance, faceCounted, request.explained(),
+                    request.note(), request.reconDate(), now, key, staffUserId);
         }
 
         return ReconciliationResponse.from(saved);
@@ -680,14 +690,42 @@ public class LedgerCloseService {
      * <p>Validates {@code explained} against {@code faceVariance}
      * ({@code faceLedger − faceCounted}), never the cost-side variance — see the
      * caller. Posts an {@code ADJUST} row on {@code acc_float_movement} with
-     * {@code COST_DELTA = 0} (the float's own GL balance never moves) and a wash
-     * {@code JOURNAL}, both legs on {@link #FLOAT_FACE_ADJUSTMENT}, required only
-     * because every movement needs a real, balanced voucher (design-ledger.md
-     * §3.2; {@link LedgerPostingService#post}).
+     * {@code COST_DELTA = 0} and a wash {@code JOURNAL}, both legs on
+     * {@link #FLOAT_FACE_ADJUSTMENT}, required only because every movement needs
+     * a real, balanced voucher (design-ledger.md §3.2;
+     * {@link LedgerPostingService#post}).
+     *
+     * <p>⚠ <b>{@code WA} is preserved on EVERY correction, not just one that
+     * would push it past 1.0 (log §26, revised).</b> The original version of this
+     * fix only intervened at the 1.0 boundary — found live on 3306, a real
+     * correction left {@code FLOAT_ARTL} at {@code WA = 1.0026}, and the next
+     * ordinary sale posted an unbalanced voucher and failed outright, because a
+     * {@code WA > 1} float's commission goes negative and
+     * {@code RechargeLedgerPostings.postCompletion}'s {@code signum() > 0} guard
+     * silently drops that leg. But leaving {@code WA} free to drift anywhere
+     * below 1.0 has its own cost: a face-only correction that shrinks the
+     * denominator without touching the numerator raises {@code WA} for every
+     * sale after it, so the same ₹199 recharge earns a different commission
+     * before and after a correction that never even came close to the 1.0
+     * boundary. The owner's goal is commission that is consistent per sale, not
+     * merely non-negative — so every correction now keeps {@code WA} exactly
+     * what it was (capped at 1.0, so a float already broken by damage that
+     * predates this fix gets fixed rather than preserved broken), and the cost
+     * that proportionally leaves with the removed face is always booked as a
+     * real loss, never left to just not happen.
+     *
+     * <p>The float's own GL balance is <b>re-read fresh</b> (never the caller's
+     * pre-voucher snapshot — a cost-side variance voucher may have just posted
+     * against this same account a few lines up in {@code closeAccount}), and
+     * {@code WA} is computed from it and the pre-correction face ledger. The
+     * write-down — {@code Dr LOSS_FLOAT_ADJUSTMENT / Cr <this account>}, plus a
+     * second {@code acc_float_movement} row ({@code COST_DELTA = -writeDown},
+     * {@code FACE_DELTA = 0}) — posts whenever that is positive, which is the
+     * ordinary case for a bonus float, not a rare one.
      */
     private void postFaceAdjustment(AccAccount account, BigDecimal faceVariance,
-                                    ExplainedVariance explained, String note,
-                                    LocalDate reconDate, LocalDateTime now,
+                                    BigDecimal faceCounted, ExplainedVariance explained,
+                                    String note, LocalDate reconDate, LocalDateTime now,
                                     String idempotencyKey, Integer staffUserId) {
         // Bypassing resolveExplanation (see the caller) skips its "named !=
         // reasoned" check too, so it is repeated here — a reason and an
@@ -725,12 +763,37 @@ public class LedgerCloseService {
             narration = narration + " — " + note;
         }
 
+        List<VoucherLeg> legs = new ArrayList<>(List.of(
+                VoucherLeg.debit(FLOAT_FACE_ADJUSTMENT, faceVariance),
+                VoucherLeg.credit(FLOAT_FACE_ADJUSTMENT, faceVariance)));
+
+        // §26: re-read fresh rather than trust a value computed before this face
+        // move — and before a possible cost-side variance voucher a few lines up
+        // in closeAccount.
+        BigDecimal ledgerAfterFace = derivedBalances(List.of(accountCode)).get(accountCode);
+        BigDecimal faceLedgerBefore = faceCounted.add(faceVariance);
+
+        // WA, preserved rather than left to drift: every correction removes face
+        // and a PROPORTIONAL share of cost, so the rate every later sale pays is
+        // exactly the rate every earlier sale paid — never recomputed from
+        // whatever the correction happens to be. Capped at 1.0 rather than
+        // applied as-is, so a float that is ALREADY above 1.0 from damage that
+        // predates this fix gets corrected back to parity instead of having its
+        // brokenness preserved right along with everything else.
+        BigDecimal weightedAverageCost = ledgerAfterFace.divide(faceLedgerBefore, 10, RoundingMode.HALF_UP);
+        BigDecimal targetWeightedAverageCost = weightedAverageCost.min(BigDecimal.ONE);
+        BigDecimal newCost = faceCounted.multiply(targetWeightedAverageCost)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal writeDown = ledgerAfterFace.subtract(newCost);
+        if (writeDown.signum() > 0) {
+            legs.add(VoucherLeg.debit(LOSS_FLOAT_ADJUSTMENT, writeDown));
+            legs.add(VoucherLeg.credit(accountCode, writeDown));
+        }
+
         long voucherId = postings.post(new VoucherDraft(
                 "JOURNAL", reconDate, now, truncate(narration), SOURCE_CASH_RECON,
                 "acc_reconciliation#" + accountCode + ":" + reconDate,
-                idempotencyKey + ":FACE_ADJ", null, staffUserId,
-                List.of(VoucherLeg.debit(FLOAT_FACE_ADJUSTMENT, faceVariance),
-                        VoucherLeg.credit(FLOAT_FACE_ADJUSTMENT, faceVariance)))).voucherId();
+                idempotencyKey + ":FACE_ADJ", null, staffUserId, legs)).voucherId();
 
         AccFloatMovement movement = new AccFloatMovement();
         movement.setAccountCode(accountCode);
@@ -742,6 +805,20 @@ public class LedgerCloseService {
         movement.setMovedAt(now);
         movement.setNote(note == null || note.isBlank() ? "Face adjustment" : "Face adjustment: " + note);
         floatMovements.saveAndFlush(movement);
+
+        if (writeDown.signum() > 0) {
+            AccFloatMovement writeDownMovement = new AccFloatMovement();
+            writeDownMovement.setAccountCode(accountCode);
+            writeDownMovement.setMovementType("ADJUST");
+            writeDownMovement.setFaceDelta(ZERO);
+            writeDownMovement.setCostDelta(writeDown.negate());
+            writeDownMovement.setBatchId(null);
+            writeDownMovement.setVoucherId(voucherId);
+            writeDownMovement.setMovedAt(now);
+            writeDownMovement.setNote("Cost write-down preserving WA (log §26)"
+                    + (note == null || note.isBlank() ? "" : " — " + note));
+            floatMovements.saveAndFlush(writeDownMovement);
+        }
     }
 
     /**
