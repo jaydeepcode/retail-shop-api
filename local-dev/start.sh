@@ -42,7 +42,7 @@ done
 echo ' ready'
 
 # ---------------------------------------------------------------- backend
-say "2/4  Backend (Flyway applies V9-V12 and V20-V34, capped at 34)"
+say "2/4  Backend (Flyway applies V9-V12 and V20+, capped per spring.flyway.target)"
 cd "$BACKEND"
 SPRING_PROFILES_ACTIVE=container \
 DB_PASSWORD=s3pass \

@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -14,6 +15,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,6 +33,7 @@ import com.mangle.retailshopapp.recharge.domain.FinancialYear;
 import com.mangle.retailshopapp.recharge.domain.Outstanding;
 import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
 import com.mangle.retailshopapp.recharge.domain.ServiceType;
+import com.mangle.retailshopapp.recharge.model.AccCommissionRate;
 import com.mangle.retailshopapp.recharge.model.RcOperator;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
 import com.mangle.retailshopapp.recharge.model.request.AddTvConnectionRequest;
@@ -39,10 +42,12 @@ import com.mangle.retailshopapp.recharge.model.request.CreditSettlementRequest;
 import com.mangle.retailshopapp.recharge.model.request.EditTvConnectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkCompleteRequest;
 import com.mangle.retailshopapp.recharge.model.request.MarkFailedRequest;
+import com.mangle.retailshopapp.recharge.model.request.RateCorrectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.RefundRechargeRequest;
 import com.mangle.retailshopapp.recharge.model.request.RetireTvConnectionRequest;
 import com.mangle.retailshopapp.recharge.model.request.RetryRechargeRequest;
 import com.mangle.retailshopapp.recharge.model.request.SettleBasketRequest;
+import com.mangle.retailshopapp.recharge.model.request.SupersedeRateRequest;
 import com.mangle.retailshopapp.recharge.model.response.CounterConfigResponse.OperatorConfig;
 import com.mangle.retailshopapp.recharge.model.response.CounterConfigResponse.RouteConfig;
 import com.mangle.retailshopapp.recharge.model.response.CounterConfigResponse;
@@ -55,13 +60,17 @@ import com.mangle.retailshopapp.recharge.model.response.DaySummaryResponse;
 import com.mangle.retailshopapp.recharge.model.response.HistoryPageResponse;
 import com.mangle.retailshopapp.recharge.model.response.NumberHintResponse;
 import com.mangle.retailshopapp.recharge.model.response.PageResponse;
+import com.mangle.retailshopapp.recharge.model.response.RateCorrectionResponse;
+import com.mangle.retailshopapp.recharge.model.response.RateResponse;
 import com.mangle.retailshopapp.recharge.model.response.RechargeResponse;
 import com.mangle.retailshopapp.recharge.model.response.RechargeWorkItemResponse;
 import com.mangle.retailshopapp.recharge.model.response.RefundResponse;
 import com.mangle.retailshopapp.recharge.model.response.RetryRechargeResponse;
+import com.mangle.retailshopapp.recharge.model.response.SupersedeRateResponse;
 import com.mangle.retailshopapp.recharge.model.response.TransactionResponse;
 import com.mangle.retailshopapp.recharge.model.response.TvConnectionResponse;
 import com.mangle.retailshopapp.recharge.repo.RechargeOpenItemsRepository;
+import com.mangle.retailshopapp.recharge.service.CommissionRateAdminService;
 import com.mangle.retailshopapp.recharge.service.CounterEntryService;
 import com.mangle.retailshopapp.recharge.service.CreditLedgerService;
 import com.mangle.retailshopapp.recharge.service.CreditSettlementService;
@@ -72,6 +81,7 @@ import com.mangle.retailshopapp.recharge.service.RechargeFailureResolutionServic
 import com.mangle.retailshopapp.recharge.service.RechargeFailureResolutionService;
 import com.mangle.retailshopapp.recharge.service.RechargeFulfilmentService;
 import com.mangle.retailshopapp.recharge.service.RechargeHistoryService;
+import com.mangle.retailshopapp.recharge.service.RechargeLedgerPostings;
 import com.mangle.retailshopapp.recharge.service.RechargeResponseMapper;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedRecharge;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedTender;
@@ -164,6 +174,8 @@ public class RechargeController {
     private final StaffIdentityResolver staffIdentity;
     private final Clock clock;
     private final TvConnectionManagementService tvConnections;
+    private final CommissionRateAdminService rateAdmin;
+    private final RechargeLedgerPostings ledgerPostings;
 
     public RechargeController(RechargeSettlementService settlement,
                               RechargeFulfilmentService fulfilment,
@@ -180,7 +192,9 @@ public class RechargeController {
                               FinancialYears financialYears,
                               StaffIdentityResolver staffIdentity,
                               Clock clock,
-                              TvConnectionManagementService tvConnections) {
+                              TvConnectionManagementService tvConnections,
+                              CommissionRateAdminService rateAdmin,
+                              RechargeLedgerPostings ledgerPostings) {
         this.settlement = settlement;
         this.fulfilment = fulfilment;
         this.resolution = resolution;
@@ -197,6 +211,8 @@ public class RechargeController {
         this.staffIdentity = staffIdentity;
         this.clock = clock;
         this.tvConnections = tvConnections;
+        this.rateAdmin = rateAdmin;
+        this.ledgerPostings = ledgerPostings;
     }
 
     // ------------------------------------------------------------------
@@ -792,6 +808,101 @@ public class RechargeController {
                 summary.awaitingCount(),
                 summary.unresolvedFailureCount(),
                 summary.heldPending());
+    }
+
+    // ------------------------------------------------------------------
+    // Rate admin (next-session-rates-screen.md, backend scope 4)
+    // ------------------------------------------------------------------
+
+    /**
+     * Every commission rate, open and closed, so the screen can show history.
+     *
+     * <p>No owner gating — reading the rate card is not the rare, consequential
+     * action the "Owner-only gating" write checks guard; any staff token already
+     * admitted to {@code /recharge/**} may see it.
+     */
+    @GetMapping("/rates")
+    public List<RateResponse> rates(
+            @RequestParam(required = false) @Size(max = 20) String operatorCode,
+            @RequestParam(required = false) @Size(max = 20) String routeCode) {
+        return rateAdmin.list(operatorCode, routeCode).stream()
+                .map(this::toRateResponse)
+                .toList();
+    }
+
+    /**
+     * Closes {@code rateId} and opens its successor at {@code newRatePct}
+     * (next-session-rates-screen.md, backend scope 2 and 4).
+     *
+     * <p>422 {@code OWNER_APPROVAL_REQUIRED} for anything but the owner's own
+     * login — checked first, inside the service, before any read or write
+     * against the rate table. 422 {@code LEDGER_POSTING_REFUSED} for a close
+     * {@code assertRateClosable} refuses (already closed, backdated, or before
+     * the row's own {@code EFFECTIVE_FROM}).
+     */
+    @PostMapping("/rates/{rateId}/supersede")
+    public SupersedeRateResponse supersedeRate(
+            @PathVariable long rateId,
+            @Valid @RequestBody SupersedeRateRequest request,
+            Authentication authentication) {
+
+        var result = rateAdmin.supersede(rateId, request.newRatePct(), request.closeDate(),
+                request.note(), staffIdOf(authentication), authentication);
+        return new SupersedeRateResponse(
+                toRateResponse(result.closed()), toRateResponse(result.opened()));
+    }
+
+    /**
+     * Posts the aggregate correction for {@code rateId} — a closed rate that
+     * turned out wrong — against {@code RechargeLedgerPostings} rather than
+     * {@code VoucherController}'s generic journal (next-session-rates-screen.md,
+     * "the correction journal cannot go through /vouchers/journals"):
+     * {@code INC_RCHG_COMM} and every {@code FLOAT_*} wallet are
+     * {@code ALLOW_MANUAL = FALSE}, so the generic endpoint structurally refuses
+     * both legs this posts.
+     *
+     * <p>422 {@code OWNER_APPROVAL_REQUIRED} for anything but the owner. 422
+     * {@code LEDGER_POSTING_REFUSED} for a rate not yet superseded, a
+     * {@code BONUS_TOPUP} wallet (the margin there is captured at top-up time,
+     * not sale time — nothing for this endpoint to correct), or no {@code SALE}
+     * movement recorded under it at all.
+     */
+    @PostMapping("/rates/{rateId}/corrections")
+    public RateCorrectionResponse correctRate(
+            @PathVariable long rateId,
+            @Valid @RequestBody RateCorrectionRequest request,
+            Authentication authentication) {
+
+        var posted = ledgerPostings.postRateCorrection(rateId, request.asOfDate(), request.note(),
+                staffIdOf(authentication), LocalDateTime.now(clock), authentication);
+        return new RateCorrectionResponse(posted.voucherId(), posted.debitAccountCode(),
+                posted.creditAccountCode(), posted.amount(), posted.asOfDate());
+    }
+
+    private RateResponse toRateResponse(AccCommissionRate rate) {
+        // Only a closed row can have a posted correction at all —
+        // postRateCorrection itself requires SUPERSEDED_BY to be set — so an
+        // open row skips the lookup rather than always finding it empty.
+        var posted = rate.getEffectiveTo() == null
+                ? Optional.<RechargeLedgerPostings.PostedCorrection>empty()
+                : ledgerPostings.findPostedCorrection(rate.getRateId());
+
+        return new RateResponse(
+                rate.getRateId(),
+                rate.getOperatorCode(),
+                rate.getRouteCode(),
+                rate.getPlanTier(),
+                rate.getMinAmount(),
+                rate.getMaxAmount(),
+                rate.getRatePct(),
+                rate.getEffectiveFrom(),
+                rate.getEffectiveTo(),
+                rate.getNote(),
+                rate.getSupersededBy(),
+                ledgerPostings.isCorrectable(rate),
+                posted.map(RechargeLedgerPostings.PostedCorrection::voucherId).orElse(null),
+                posted.map(RechargeLedgerPostings.PostedCorrection::amount).orElse(null),
+                posted.map(RechargeLedgerPostings.PostedCorrection::asOfDate).orElse(null));
     }
 
     // ------------------------------------------------------------------

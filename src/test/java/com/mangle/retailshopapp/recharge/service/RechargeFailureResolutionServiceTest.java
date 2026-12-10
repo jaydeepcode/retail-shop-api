@@ -74,7 +74,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
          RechargeLedgerPostings.class, LedgerPostingService.class,
          OperatorConfigService.class, CustomerDirectoryService.class,
          CreditLedgerService.class, SettingService.class, FinancialYears.class,
-         RechargeFailureResolutionServiceTest.MovableClock.class})
+         RechargeFailureResolutionServiceTest.MovableClock.class, OwnerOnlyGate.class})
 @DisplayName("Retry and refund, end to end")
 class RechargeFailureResolutionServiceTest {
 

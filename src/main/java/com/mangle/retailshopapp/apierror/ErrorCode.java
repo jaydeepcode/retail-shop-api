@@ -25,6 +25,9 @@ public enum ErrorCode {
     TV_CONNECTION_NOT_FOUND,
     ACCOUNT_NOT_FOUND,
 
+    // 404 - the rate-admin screen (next-session-rates-screen.md)
+    RATE_NOT_FOUND,
+
     // 409
     ILLEGAL_STATUS_TRANSITION,
     FAILURE_ALREADY_RESOLVED,
@@ -69,6 +72,13 @@ public enum ErrorCode {
     // and "D does not exist yet" is the same refusal rather than a separate one:
     // the error names the missing POST /accounts/opening-balances call either way.
     PNL_RANGE_BEFORE_OPENING,
+
+    // 422 - the rate-admin screen (next-session-rates-screen.md, "Owner-only
+    // gating"). A rate change is rare and consequential enough that only the
+    // owner's own login may supersede or correct one; 422 rather than 403
+    // because AuthInterceptor.ts treats any 403 as an expired token and retries
+    // once, which would waste a round trip on a problem a fresh token can't fix.
+    OWNER_APPROVAL_REQUIRED,
 
     // 500
     INTERNAL_ERROR
