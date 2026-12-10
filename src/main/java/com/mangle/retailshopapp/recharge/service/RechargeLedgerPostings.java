@@ -740,6 +740,51 @@ public class RechargeLedgerPostings {
     }
 
     /**
+     * Whether {@code rate}'s wallet would let {@link #postRateCorrection} through
+     * — a read, for the rate-admin list to decide whether to offer "Correct" at
+     * all (next-session-rates-screen.md follow-up), mirroring that method's own
+     * {@code BONUS_TOPUP} refusal rather than a second rule that could drift from
+     * it. Deliberately more forgiving than the write path: a route or wallet that
+     * does not resolve is simply "not correctable" here, where {@code
+     * postRateCorrection} would throw — this is a display flag, not a refusal with
+     * a sentence to show.
+     */
+    public boolean isCorrectable(AccCommissionRate rate) {
+        return routes.findById(rate.getRouteCode())
+                .map(route -> route.floatAccountFor(rate.getOperatorCode()))
+                .flatMap(floatAccount -> accounts.findByAccountCodeIn(List.of(floatAccount))
+                        .stream().findFirst())
+                .map(wallet -> !BONUS_TOPUP.equals(wallet.getFloatPattern()))
+                .orElse(false);
+    }
+
+    /**
+     * The correction already posted for {@code oldRateId}, if any — read back
+     * from its voucher rather than learned by calling {@link #postRateCorrection}
+     * again and reading its idempotent replay, which looks like a write from the
+     * outside (next-session-rates-screen.md follow-up).
+     *
+     * <p>The amount is read off the first leg rather than re-derived: whichever
+     * side carries it, {@code DR_AMOUNT} and {@code CR_AMOUNT} are the same
+     * figure {@link #postRateCorrection} computed once, and reading it back is
+     * what keeps this in step with whatever it actually posted.
+     */
+    public Optional<PostedCorrection> findPostedCorrection(long oldRateId) {
+        return vouchers.findByIdempotencyKey(rateCorrectionKey(oldRateId)).map(voucher -> {
+            BigDecimal amount = lines.findByVoucherIdOrderByLineNo(voucher.getVoucherId()).stream()
+                    .findFirst()
+                    .map(line -> line.getDrAmount().signum() > 0
+                            ? line.getDrAmount() : line.getCrAmount())
+                    .orElse(BigDecimal.ZERO);
+            return new PostedCorrection(voucher.getVoucherId(), amount, voucher.getVoucherDate());
+        });
+    }
+
+    /** What {@link #findPostedCorrection} read back, for {@code RateResponse} to show. */
+    public record PostedCorrection(long voucherId, BigDecimal amount, LocalDate asOfDate) {
+    }
+
+    /**
      * {@code REFUND:rc_recharge#<id>:RESIDUAL} — keyed on the FAILED recharge.
      *
      * <p>Keyed on the failure rather than on the retry that may follow it,

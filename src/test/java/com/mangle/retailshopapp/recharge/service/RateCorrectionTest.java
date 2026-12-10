@@ -37,7 +37,11 @@ import jakarta.persistence.EntityManager;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+import com.mangle.retailshopapp.recharge.model.AccCommissionRate;
+import com.mangle.retailshopapp.recharge.repo.AccCommissionRateWriteRepository;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -98,6 +102,9 @@ class RateCorrectionTest {
 
     @Autowired
     private RechargeLedgerPostings ledgerPostings;
+
+    @Autowired
+    private AccCommissionRateWriteRepository rates;
 
     @Autowired
     private EntityManager em;
@@ -257,5 +264,47 @@ class RateCorrectionTest {
         // An id that does not even exist: the owner check must still fire first.
         assertThrows(OwnerApprovalRequiredException.class, () -> ledgerPostings.postRateCorrection(
                 999_999L, LocalDate.now(), "note", staffUserId, LocalDateTime.now(), STAFF));
+    }
+
+    @Test
+    @DisplayName("isCorrectable: true for a TXN_RATE wallet (BSNL/A1TOPUP), false for BONUS_TOPUP (ARTL/DIRECT)")
+    void isCorrectableMirrorsTheWalletPattern() {
+        AccCommissionRate bsnl = rates.findById(bsnlRateId()).orElseThrow();
+        AccCommissionRate artl = rates.findById(artlDirectRateId()).orElseThrow();
+
+        assertTrue(ledgerPostings.isCorrectable(bsnl));
+        assertFalse(ledgerPostings.isCorrectable(artl));
+    }
+
+    @Test
+    @DisplayName("isCorrectable does not depend on whether the row is open or closed")
+    void isCorrectableIsAWalletPropertyNotARowProperty() {
+        long bsnl = bsnlRateId();
+        var superseded = rateAdmin.supersede(bsnl, new BigDecimal("5.000000"),
+                LocalDate.now().plusDays(1), "note", staffUserId, OWNER);
+
+        assertTrue(ledgerPostings.isCorrectable(superseded.closed()),
+                "the now-closed row is on the same BSNL/A1TOPUP wallet, still TXN_RATE");
+        assertTrue(ledgerPostings.isCorrectable(superseded.opened()));
+    }
+
+    @Test
+    @DisplayName("findPostedCorrection is empty before a correction is posted, and reads it back after")
+    void findPostedCorrectionReadsBackWhatWasPosted() {
+        sellAndCompleteBsnl("100.00");
+        long bsnl = bsnlRateId();
+        rateAdmin.supersede(bsnl, new BigDecimal("5.000000"), LocalDate.now().plusDays(1),
+                "note", staffUserId, OWNER);
+
+        assertTrue(ledgerPostings.findPostedCorrection(bsnl).isEmpty(),
+                "nothing posted yet");
+
+        var posted = ledgerPostings.postRateCorrection(bsnl, LocalDate.now(), "portal confirmed",
+                staffUserId, LocalDateTime.now(), OWNER);
+
+        var found = ledgerPostings.findPostedCorrection(bsnl).orElseThrow();
+        assertEquals(posted.voucherId(), found.voucherId());
+        assertEquals(posted.amount(), found.amount());
+        assertEquals(posted.asOfDate(), found.asOfDate());
     }
 }

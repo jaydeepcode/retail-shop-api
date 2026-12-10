@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -825,7 +826,7 @@ public class RechargeController {
             @RequestParam(required = false) @Size(max = 20) String operatorCode,
             @RequestParam(required = false) @Size(max = 20) String routeCode) {
         return rateAdmin.list(operatorCode, routeCode).stream()
-                .map(RechargeController::toRateResponse)
+                .map(this::toRateResponse)
                 .toList();
     }
 
@@ -878,7 +879,14 @@ public class RechargeController {
                 posted.creditAccountCode(), posted.amount(), posted.asOfDate());
     }
 
-    private static RateResponse toRateResponse(AccCommissionRate rate) {
+    private RateResponse toRateResponse(AccCommissionRate rate) {
+        // Only a closed row can have a posted correction at all —
+        // postRateCorrection itself requires SUPERSEDED_BY to be set — so an
+        // open row skips the lookup rather than always finding it empty.
+        var posted = rate.getEffectiveTo() == null
+                ? Optional.<RechargeLedgerPostings.PostedCorrection>empty()
+                : ledgerPostings.findPostedCorrection(rate.getRateId());
+
         return new RateResponse(
                 rate.getRateId(),
                 rate.getOperatorCode(),
@@ -890,7 +898,11 @@ public class RechargeController {
                 rate.getEffectiveFrom(),
                 rate.getEffectiveTo(),
                 rate.getNote(),
-                rate.getSupersededBy());
+                rate.getSupersededBy(),
+                ledgerPostings.isCorrectable(rate),
+                posted.map(RechargeLedgerPostings.PostedCorrection::voucherId).orElse(null),
+                posted.map(RechargeLedgerPostings.PostedCorrection::amount).orElse(null),
+                posted.map(RechargeLedgerPostings.PostedCorrection::asOfDate).orElse(null));
     }
 
     // ------------------------------------------------------------------

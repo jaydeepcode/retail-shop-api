@@ -2,6 +2,7 @@ package com.mangle.retailshopapp.recharge.controller;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,8 @@ import com.mangle.retailshopapp.recharge.service.RechargeLedgerPostings.RateCorr
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -100,6 +103,61 @@ class RateAdminControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].operatorCode").value("BIGTV"))
                 .andExpect(jsonPath("$[0].ratePct").value(0.0));
+    }
+
+    @Test
+    @WithMockUser(username = "staff", authorities = {"ROLE_USER"})
+    @DisplayName("correctable and a posted correction are read from RechargeLedgerPostings, not guessed")
+    void listShowsCorrectableAndAnyPostedCorrection() throws Exception {
+        AccCommissionRate txnRate = new AccCommissionRate();
+        txnRate.setRateId(7L);
+        txnRate.setOperatorCode("BSNL");
+        txnRate.setRouteCode("A1TOPUP");
+        txnRate.setRatePct(new BigDecimal("3.000000"));
+        txnRate.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+        txnRate.setEffectiveTo(LocalDate.of(2026, 12, 11));
+
+        AccCommissionRate bonusTopupRate = new AccCommissionRate();
+        bonusTopupRate.setRateId(1L);
+        bonusTopupRate.setOperatorCode("ARTL");
+        bonusTopupRate.setRouteCode("DIRECT");
+        bonusTopupRate.setRatePct(new BigDecimal("3.000000"));
+        bonusTopupRate.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+
+        when(rateAdmin.list(null, null)).thenReturn(java.util.List.of(txnRate, bonusTopupRate));
+        when(ledgerPostings.isCorrectable(txnRate)).thenReturn(true);
+        when(ledgerPostings.isCorrectable(bonusTopupRate)).thenReturn(false);
+        when(ledgerPostings.findPostedCorrection(7L)).thenReturn(Optional.of(
+                new RechargeLedgerPostings.PostedCorrection(42L, new BigDecimal("2.00"),
+                        LocalDate.of(2026, 12, 10))));
+
+        mockMvc.perform(get("/recharge/rates"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].correctable").value(true))
+                .andExpect(jsonPath("$[0].correctionVoucherId").value(42))
+                .andExpect(jsonPath("$[0].correctionAmount").value(2.00))
+                .andExpect(jsonPath("$[0].correctionAsOfDate").value("2026-12-10"))
+                .andExpect(jsonPath("$[1].correctable").value(false))
+                .andExpect(jsonPath("$[1].correctionVoucherId").doesNotExist());
+    }
+
+    @Test
+    @WithMockUser(username = "staff", authorities = {"ROLE_USER"})
+    @DisplayName("an open row's correction is never looked up - it cannot have one yet")
+    void openRowSkipsTheCorrectionLookupEntirely() throws Exception {
+        AccCommissionRate open = new AccCommissionRate();
+        open.setRateId(16L);
+        open.setOperatorCode("BSNL");
+        open.setRouteCode("A1TOPUP");
+        open.setRatePct(new BigDecimal("5.000000"));
+        open.setEffectiveFrom(LocalDate.of(2026, 12, 11));
+        when(rateAdmin.list(null, null)).thenReturn(java.util.List.of(open));
+
+        mockMvc.perform(get("/recharge/rates"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].correctionVoucherId").doesNotExist());
+
+        verify(ledgerPostings, never()).findPostedCorrection(anyLong());
     }
 
     @Test
