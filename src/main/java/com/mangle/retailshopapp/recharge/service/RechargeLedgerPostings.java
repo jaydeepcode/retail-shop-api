@@ -8,10 +8,12 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.domain.PageRequest;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.mangle.retailshopapp.accounting.LedgerPostingException;
 import com.mangle.retailshopapp.accounting.LedgerPostingService;
 import com.mangle.retailshopapp.accounting.PostedVoucher;
 import com.mangle.retailshopapp.accounting.VoucherDraft;
@@ -22,10 +24,12 @@ import com.mangle.retailshopapp.accounting.model.AccVoucher;
 import com.mangle.retailshopapp.accounting.model.AccVoucherLine;
 import com.mangle.retailshopapp.accounting.repo.AccAccountRepository;
 import com.mangle.retailshopapp.accounting.repo.AccFloatMovementRepository;
+import com.mangle.retailshopapp.accounting.repo.AccFloatMovementRepository.SaleUnderRate;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
 import com.mangle.retailshopapp.apierror.FloatAccountNotDerivableException;
 import com.mangle.retailshopapp.apierror.NoCommissionRateException;
+import com.mangle.retailshopapp.apierror.RateNotFoundException;
 import com.mangle.retailshopapp.recharge.domain.FloatConsumption;
 import com.mangle.retailshopapp.recharge.domain.ResidualMode;
 import com.mangle.retailshopapp.recharge.domain.SettlementPlan;
@@ -34,6 +38,8 @@ import com.mangle.retailshopapp.recharge.model.RcOperator;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
 import com.mangle.retailshopapp.recharge.model.RefRechargeRoute;
 import com.mangle.retailshopapp.recharge.repo.AccCommissionRateRepository;
+import com.mangle.retailshopapp.recharge.repo.AccCommissionRateWriteRepository;
+import com.mangle.retailshopapp.recharge.repo.RefRechargeRouteRepository;
 import com.mangle.retailshopapp.settlement.SettlementLine;
 import com.mangle.retailshopapp.settlement.SettlementMethod;
 
@@ -122,23 +128,32 @@ public class RechargeLedgerPostings {
 
     private final LedgerPostingService ledger;
     private final AccCommissionRateRepository rates;
+    private final AccCommissionRateWriteRepository ratesById;
+    private final RefRechargeRouteRepository routes;
     private final AccAccountRepository accounts;
     private final AccFloatMovementRepository floatMovements;
     private final AccVoucherRepository vouchers;
     private final AccVoucherLineRepository lines;
+    private final OwnerOnlyGate ownerGate;
 
     public RechargeLedgerPostings(LedgerPostingService ledger,
                                   AccCommissionRateRepository rates,
+                                  AccCommissionRateWriteRepository ratesById,
+                                  RefRechargeRouteRepository routes,
                                   AccAccountRepository accounts,
                                   AccFloatMovementRepository floatMovements,
                                   AccVoucherRepository vouchers,
-                                  AccVoucherLineRepository lines) {
+                                  AccVoucherLineRepository lines,
+                                  OwnerOnlyGate ownerGate) {
         this.ledger = ledger;
         this.rates = rates;
+        this.ratesById = ratesById;
+        this.routes = routes;
         this.accounts = accounts;
         this.floatMovements = floatMovements;
         this.vouchers = vouchers;
         this.lines = lines;
+        this.ownerGate = ownerGate;
     }
 
     /**
@@ -579,6 +594,149 @@ public class RechargeLedgerPostings {
                 List.of(debit, VoucherLeg.credit(RCHG_PENDING, amount)));
 
         return ledger.post(draft);
+    }
+
+    /**
+     * Posts the aggregate correction for a provisional rate, now closed and
+     * superseded, that turned out wrong (next-session-rates-screen.md, backend
+     * scope 3; recharge-technical-decisions.md §8.4, design-ledger.md:941).
+     *
+     * <p><b>The owner-only check is the first thing this method does</b>, same
+     * as {@code CommissionRateAdminService.supersede}.
+     *
+     * <p>{@code oldRateId} is the CLOSED row — the one whose {@code RATE_PCT}
+     * turned out provisional or wrong — not its successor. It must already have
+     * been superseded (scope 2): the true rate to correct TOWARD is read off
+     * {@code SUPERSEDED_BY}, never from a value this request carries, so the
+     * correction can never name a figure the rate table itself does not also
+     * say is now current.
+     *
+     * <p>⚠ ONLY REACHES A {@code TXN_RATE} WALLET. For a {@code BONUS_TOPUP}
+     * wallet ({@code FLOAT_ARTL}/{@code FLOAT_RJIO}/{@code FLOAT_VI}, V37) the
+     * rate is never applied at sale time — {@link #computeConsumption} forces
+     * {@code r = 0} and leaves {@code APPLIED_RATE_ID} null — so there is no GL
+     * posting here to have gotten wrong. The margin on those three is captured
+     * at TOP-UP time and only cross-checked against this rate as a plausibility
+     * threshold ({@code ManualVoucherService.requireBonusRatioPlausible}), which
+     * already reads the live, just-superseded row on the very next top-up. This
+     * refuses explicitly rather than silently posting nothing, found by running
+     * this against the real wallets rather than trusting the join described when
+     * this method was planned.
+     *
+     * @param oldRateId the closed rate being corrected
+     * @param asOfDate  the day the true rate was learned — the JOURNAL's own date
+     * @param note      why: shown on the posted voucher's narration
+     * @throws com.mangle.retailshopapp.apierror.OwnerApprovalRequiredException 422 — not the owner's login
+     * @throws RateNotFoundException 404 — no such rate
+     * @throws LedgerPostingException 422 — not yet superseded, a {@code BONUS_TOPUP}
+     *         wallet with nothing to correct, or no {@code SALE} movement recorded
+     *         under it at all
+     */
+    @Transactional
+    public RateCorrection postRateCorrection(long oldRateId, LocalDate asOfDate, String note,
+                                             Integer staffUserId, LocalDateTime when,
+                                             Authentication authentication) {
+        ownerGate.requireOwner(authentication, "post a rate correction");
+
+        AccCommissionRate oldRate = ratesById.findById(oldRateId)
+                .orElseThrow(() -> new RateNotFoundException(oldRateId));
+        if (oldRate.getSupersededBy() == null) {
+            throw new LedgerPostingException(
+                    "rate " + oldRateId + " has not been superseded; there is nothing to correct "
+                            + "it against. Supersede it with the true rate first.");
+        }
+        AccCommissionRate trueRate = ratesById.findById(oldRate.getSupersededBy())
+                .orElseThrow(() -> new RateNotFoundException(oldRate.getSupersededBy()));
+
+        RefRechargeRoute route = routes.findById(oldRate.getRouteCode())
+                .orElseThrow(() -> new LedgerPostingException(
+                        "no route " + oldRate.getRouteCode() + " for rate " + oldRateId));
+        String floatAccount = route.floatAccountFor(oldRate.getOperatorCode());
+        List<AccAccount> wallets = floatAccount == null
+                ? List.of() : accounts.findByAccountCodeIn(List.of(floatAccount));
+        if (wallets.isEmpty()) {
+            throw new FloatAccountNotDerivableException(
+                    oldRate.getOperatorCode(), oldRate.getRouteCode(), floatAccount);
+        }
+        AccAccount wallet = wallets.get(0);
+        if (BONUS_TOPUP.equals(wallet.getFloatPattern())) {
+            throw new LedgerPostingException(
+                    oldRate.getOperatorCode() + "/" + oldRate.getRouteCode() + "'s margin is "
+                            + "captured and checked at top-up time (ManualVoucherService), not at "
+                            + "sale time (V37) — there is nothing for this endpoint to correct. "
+                            + "Superseding the rate already fixed the next top-up's check.");
+        }
+
+        BigDecimal oldFraction = oldRate.rateAsFraction();
+        BigDecimal trueFraction = trueRate.rateAsFraction();
+        BigDecimal diff = BigDecimal.ZERO.setScale(2);
+        for (SaleUnderRate sale : floatMovements.findSalesUnderRate(oldRateId)) {
+            // Recomputed through the identical formula postCompletion used, not
+            // read back from COST_DELTA — same WA, same amount, only the rate
+            // differs, which is what keeps this correction's rounding identical
+            // to the posting it corrects rather than a second formula that could
+            // drift from it.
+            BigDecimal costAtOldRate = FloatConsumption.of(
+                    sale.getAmount(), oldFraction, sale.getAppliedWa()).costConsumed();
+            BigDecimal costAtTrueRate = FloatConsumption.of(
+                    sale.getAmount(), trueFraction, sale.getAppliedWa()).costConsumed();
+            diff = diff.add(costAtOldRate.subtract(costAtTrueRate));
+        }
+        if (diff.signum() == 0) {
+            throw new LedgerPostingException(
+                    "no SALE movement is recorded under rate " + oldRateId + "; there is nothing "
+                            + "to correct.");
+        }
+
+        // diff > 0: the true rate earns MORE commission than was recorded, so
+        // less float than posted was actually consumed — give the float back
+        // and recognise the extra commission. diff < 0 is the mirror: the true
+        // rate earns less, so more float was actually consumed than posted.
+        BigDecimal amount = diff.abs();
+        String debitAccount = diff.signum() > 0 ? floatAccount : INC_RCHG_COMM;
+        String creditAccount = diff.signum() > 0 ? INC_RCHG_COMM : floatAccount;
+
+        VoucherDraft draft = new VoucherDraft(
+                TYPE_JOURNAL,
+                asOfDate,
+                when,
+                "Rate correction, %s/%s: %s%% -> %s%% (%s)".formatted(
+                        oldRate.getOperatorCode(), oldRate.getRouteCode(),
+                        oldRate.getRatePct(), trueRate.getRatePct(), note),
+                SOURCE_CORRECTION,
+                "acc_commission_rate#" + oldRateId,
+                rateCorrectionKey(oldRateId),
+                null,
+                staffUserId,
+                List.of(VoucherLeg.debit(debitAccount, amount), VoucherLeg.credit(creditAccount, amount)));
+
+        PostedVoucher posted = ledger.post(draft);
+        // ⚠ THE VOUCHER'S OWN DATE, NOT THE PARAMETER — found by hand, calling
+        // this twice. On a replay (the same rate corrected a second time,
+        // possibly with a different asOfDate typed by mistake) ledger.post
+        // returns the ORIGINAL voucher and posts nothing new, so the response
+        // must report what that voucher actually carries, not what this call
+        // asked for — the same reasoning as reverseCompletion mirroring legs
+        // rather than recomputing them.
+        LocalDate postedAsOfDate = vouchers.findById(posted.voucherId())
+                .map(AccVoucher::getVoucherDate)
+                .orElse(asOfDate);
+        return new RateCorrection(posted.voucherId(), debitAccount, creditAccount, amount, postedAsOfDate);
+    }
+
+    /** What {@link #postRateCorrection} posted, for the response to show rather than a client guess. */
+    public record RateCorrection(long voucherId, String debitAccountCode, String creditAccountCode,
+                                 BigDecimal amount, LocalDate asOfDate) {
+    }
+
+    /**
+     * {@code CORRECTION:acc_commission_rate#<id>:RATE_CORRECTION} — keyed on the
+     * closed rate, never on {@code asOfDate} or the amount, so retrying this call
+     * (a double-click, a retried request) replays the first posting rather than
+     * posting the correction twice.
+     */
+    static String rateCorrectionKey(long oldRateId) {
+        return SOURCE_CORRECTION + ":acc_commission_rate#" + oldRateId + ":RATE_CORRECTION";
     }
 
     /**

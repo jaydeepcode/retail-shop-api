@@ -68,7 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Testcontainers(disabledWithoutDocker = true)
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({RechargeLedgerPostings.class, LedgerPostingService.class})
+@Import({RechargeLedgerPostings.class, LedgerPostingService.class, OwnerOnlyGate.class})
 @DisplayName("The two-stage recharge posting, against MySQL")
 class RechargeLedgerPostingsTest {
 

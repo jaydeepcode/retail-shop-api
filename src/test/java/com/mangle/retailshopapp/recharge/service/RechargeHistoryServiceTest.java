@@ -57,7 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
          RechargeLedgerPostings.class, LedgerPostingService.class,
          OperatorConfigService.class, CustomerDirectoryService.class,
          CreditLedgerService.class, SettingService.class, FinancialYears.class,
-         ClockConfig.class})
+         ClockConfig.class, OwnerOnlyGate.class})
 @DisplayName("History, entry reads, and the day summary")
 class RechargeHistoryServiceTest {
 

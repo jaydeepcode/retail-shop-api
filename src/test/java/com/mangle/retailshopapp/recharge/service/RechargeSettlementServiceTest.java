@@ -59,7 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Import({RechargeSettlementService.class, RechargeFulfilmentService.class,
          RechargeLedgerPostings.class, LedgerPostingService.class,
          OperatorConfigService.class, CustomerDirectoryService.class,
-         CreditLedgerService.class, SettingService.class, ClockConfig.class})
+         CreditLedgerService.class, SettingService.class, ClockConfig.class,
+         OwnerOnlyGate.class})
 @DisplayName("Settle and complete, end to end")
 class RechargeSettlementServiceTest {
 

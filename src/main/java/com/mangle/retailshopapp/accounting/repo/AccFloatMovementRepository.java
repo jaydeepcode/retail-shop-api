@@ -1,6 +1,7 @@
 package com.mangle.retailshopapp.accounting.repo;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -56,4 +57,37 @@ public interface AccFloatMovementRepository extends JpaRepository<AccFloatMoveme
      * nothing to mirror, and that is not an error.
      */
     Optional<AccFloatMovement> findByRechargeIdAndMovementType(Integer rechargeId, String movementType);
+
+    /**
+     * Every {@code SALE} row a now-closed rate produced, joined to its recharge
+     * for the amount that was collected (next-session-rates-screen.md, backend
+     * scope 3). {@code APPLIED_RATE_ID} is this join's whole mechanism — and it
+     * is only ever set for a {@code TXN_RATE} wallet's completion
+     * ({@code RechargeLedgerPostings.computeConsumption}); a {@code BONUS_TOPUP}
+     * wallet's {@code SALE} rows always carry a {@code NULL} here, so this
+     * returns empty for one and the caller must not read that as "nothing to
+     * correct" without checking the wallet's {@code FLOAT_PATTERN} first.
+     *
+     * <p>A native join rather than JPQL, matching {@link #weightedAverageCostOf}:
+     * {@code AccFloatMovement.rechargeId} is a plain column, not a mapped
+     * relationship, and the aggregation this feeds needs the raw rows anyway —
+     * recomputing each one through {@code FloatConsumption} is what keeps the
+     * correction's rounding identical to the posting it corrects, rather than a
+     * second formula that could drift from it.
+     */
+    @Query(value = "SELECT r.AMOUNT AS amount, m.APPLIED_WA AS appliedWa, "
+            + "m.ACCOUNT_CODE AS accountCode "
+            + "FROM acc_float_movement m JOIN rc_recharge r ON r.RECHARGE_ID = m.RECHARGE_ID "
+            + "WHERE m.APPLIED_RATE_ID = :rateId AND m.MOVEMENT_TYPE = 'SALE'",
+            nativeQuery = true)
+    List<SaleUnderRate> findSalesUnderRate(@Param("rateId") Long rateId);
+
+    /** Projection for {@link #findSalesUnderRate}. */
+    interface SaleUnderRate {
+        BigDecimal getAmount();
+
+        BigDecimal getAppliedWa();
+
+        String getAccountCode();
+    }
 }
