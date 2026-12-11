@@ -54,7 +54,9 @@ import com.mangle.retailshopapp.ticket.repo.TktBookingRepository;
 public class TicketBookingService {
 
     /**
-     * The four accounts the owner funds tickets from (log §10.6).
+     * The six accounts the owner funds tickets from (log §10.6, §29 — V40
+     * added {@code BANK_FATHER_HDFC}/{@code BANK_FATHER_ICICI}, two more of
+     * the father's personal banks alongside {@code BANK_FATHER} (SBI)).
      *
      * <p>⚠ A LIST HERE AND AN ACTIVE-CHECK IN THE DATABASE, not one or the
      * other. The list says which accounts this business may name at all — a
@@ -63,7 +65,8 @@ public class TicketBookingService {
      * still in use, which a hardcoded list alone could never notice.
      */
     static final List<String> FUNDING_ACCOUNTS =
-            List.of("BANK_JANATA", "BANK_SELF", "BANK_WIFE", "BANK_FATHER");
+            List.of("BANK_JANATA", "BANK_SELF", "BANK_WIFE", "BANK_FATHER",
+                    "BANK_FATHER_HDFC", "BANK_FATHER_ICICI");
 
     private final TktBookingRepository bookings;
     private final TicketLedgerPostings postings;

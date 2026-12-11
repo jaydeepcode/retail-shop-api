@@ -93,8 +93,9 @@ public class TktBooking {
     private BigDecimal commissionAmount;
 
     /**
-     * Which of the four bank accounts paid the platform — {@code BANK_JANATA},
-     * {@code BANK_SELF}, {@code BANK_WIFE} or {@code BANK_FATHER} (log §10.6).
+     * Which of the six bank accounts paid the platform — {@code BANK_JANATA},
+     * {@code BANK_SELF}, {@code BANK_WIFE}, {@code BANK_FATHER},
+     * {@code BANK_FATHER_HDFC} or {@code BANK_FATHER_ICICI} (log §10.6, §29).
      * Required exactly when there is a fare, per {@code ck_tkt_funding}.
      */
     @Column(name = "FUNDING_ACCOUNT_CODE", length = 30)
