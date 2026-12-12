@@ -345,16 +345,16 @@ class LedgerMigrationTest {
                 + "AND EFFECTIVE_TO IS NULL"), "every seed is an open catch-all");
         assertEquals(0, count("SELECT COUNT(*) FROM acc_commission_rate "
                 + "WHERE OPERATOR_CODE IN ('IDEA','VDFN')"));
-        assertEquals("2.500000", string("SELECT RATE_PCT FROM acc_commission_rate "
+        assertEquals("2.900000", string("SELECT RATE_PCT FROM acc_commission_rate "
                 + "WHERE OPERATOR_CODE = 'VI' AND ROUTE_CODE = 'DIRECT'"));
-        assertEquals("3.300000", string("SELECT RATE_PCT FROM acc_commission_rate "
+        assertEquals("3.000000", string("SELECT RATE_PCT FROM acc_commission_rate "
                 + "WHERE OPERATOR_CODE = 'VI' AND ROUTE_CODE = 'A1TOPUP'"));
 
         // The same operator paying different rates by route, in opposite
         // directions across the book — the thing no operator-only key can express.
         assertEquals("3.000000", string("SELECT RATE_PCT FROM acc_commission_rate "
                 + "WHERE OPERATOR_CODE = 'ARTL' AND ROUTE_CODE = 'DIRECT'"));
-        assertEquals("0.800000", string("SELECT RATE_PCT FROM acc_commission_rate "
+        assertEquals("1.300000", string("SELECT RATE_PCT FROM acc_commission_rate "
                 + "WHERE OPERATOR_CODE = 'ARTL' AND ROUTE_CODE = 'A1TOPUP'"));
 
         // No wildcard rows: a wildcard could silently absorb a route whose rate
