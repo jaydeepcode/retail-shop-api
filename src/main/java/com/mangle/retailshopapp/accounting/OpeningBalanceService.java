@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +34,8 @@ import com.mangle.retailshopapp.accounting.repo.AccVoucherLineRepository;
 import com.mangle.retailshopapp.accounting.repo.AccVoucherRepository;
 import com.mangle.retailshopapp.credit.repo.RcCreditReqRepository;
 import com.mangle.retailshopapp.customer.repo.CustomerTripLedgerRepository;
+import com.mangle.retailshopapp.recharge.model.AccCommissionRate;
+import com.mangle.retailshopapp.recharge.repo.AccCommissionRateRepository;
 import com.mangle.retailshopapp.settings.SettingService;
 
 /**
@@ -82,16 +85,34 @@ import com.mangle.retailshopapp.settings.SettingService;
  * same answer §13.2 gives the ₹120 water drift), never an invented opening
  * figure.
  *
- * <h2>Why {@code COST_PAID} can never differ from face value here</h2>
+ * <h2>Opening cost for a {@code BONUS_TOPUP} float: the configured rate, not parity</h2>
  *
- * Endpoint 19's ordinary top-up exempts Airtel and Vi from the "COST_PAID must
- * equal face value" guard because they are FRD §7.2 pattern 1 — a bonus on
- * top-up, log §18 (2026-11-23). That exemption cannot arise in THIS call: the
- * request carries one number per float, which this service uses as both
- * {@code FACE_DELTA} and {@code COST_DELTA} (§7.2's own fallback — "if cost is
- * unknown, set {@code COST_PAID = FACE_ADDED}"). There is no second field for a
- * caller to supply a differing historical cost, so the two are equal by
- * construction and the guard has nothing to check.
+ * ⚠ Revised 2026-12-11 (log §29) — the original rule here was design-ledger.md
+ * R5's fallback, "if cost is unknown, set {@code COST_PAID = FACE_ADDED}", applied
+ * unconditionally: this call took one number per float and used it as both
+ * {@code FACE_DELTA} and {@code COST_DELTA}, so the two were equal by construction.
+ * That is still correct for a {@code TXN_RATE} wallet (A1Topup) — cost equals face
+ * there always, by definition (pattern 2). It was found to be the WRONG default
+ * for a {@code BONUS_TOPUP} wallet (Airtel/Vi/Jio): opening one at parity bakes a
+ * permanent drag into {@code SUM(COST_DELTA)/SUM(FACE_DELTA)} that no later
+ * top-up or sale can undo on its own (weighted-average cost only moves on a new
+ * acquisition, never on consumption) — rehearsing go-live, FLOAT_ARTL's opening
+ * ₹1,200 at parity blended with one real ₹2,000→₹2,060 top-up to understate every
+ * subsequent sale's commission (₹3.66 instead of ₹5.97 on a ₹199 recharge),
+ * indefinitely, not just "the first batch."
+ *
+ * <p><b>Decided (owner, 2026-12-11):</b> for a {@code BONUS_TOPUP} float,
+ * {@code COST_DELTA} is derived from {@code acc_commission_rate}'s currently
+ * effective {@code DIRECT} rate for that operator — {@code cost = faceAmount ÷
+ * (1 + rate)}, the same inverse {@code ManualVoucherService.expectedCostPaid}
+ * uses — rather than left at parity. This is a deliberate departure from R5's
+ * "say so; do not estimate it": the business' commission terms with these
+ * operators are stable across years, so the currently-effective rate is the best
+ * available figure for an unrecorded historical bonus, and is preferred over a
+ * guaranteed-wrong parity default. It still falls back to parity when the float
+ * has no operator code, or the operator has no rate on file as of the opening
+ * date — there is nothing to estimate from there, and parity remains an honest
+ * "unknown" rather than a second guess.
  */
 @Service
 public class OpeningBalanceService {
@@ -99,6 +120,13 @@ public class OpeningBalanceService {
     public static final String SOURCE_OPENING = "OPENING";
     static final String VOUCHER_TYPE_JOURNAL = "JOURNAL";
     static final String MOVEMENT_ADJUST = "ADJUST";
+    /** {@code ref_float_pattern}: bonus face value on top-up (FRD §7.2.1, V21:193) — same
+     *  constant as {@code ManualVoucherService.BONUS_TOPUP}, kept local per this package's
+     *  existing convention (see {@code RechargeLedgerPostings}'s own copy). */
+    static final String BONUS_TOPUP = "BONUS_TOPUP";
+    /** {@code acc_commission_rate.ROUTE_CODE} — the one route a BONUS_TOPUP wallet's
+     *  operator sells through (V37), matching {@code ManualVoucherService.lookupDirectRate}. */
+    private static final String ROUTE_DIRECT = "DIRECT";
 
     static final String ACCOUNT_AR_RECHARGE = "AR_RECHARGE";
     static final String ACCOUNT_ADV_RECHARGE = "ADV_RECHARGE";
@@ -127,6 +155,7 @@ public class OpeningBalanceService {
     private final LedgerPostingService postings;
     private final RcCreditReqRepository creditRequests;
     private final CustomerTripLedgerRepository tripLedgers;
+    private final AccCommissionRateRepository commissionRates;
     private final SettingService settings;
     private final Clock clock;
 
@@ -138,6 +167,7 @@ public class OpeningBalanceService {
                                  LedgerPostingService postings,
                                  RcCreditReqRepository creditRequests,
                                  CustomerTripLedgerRepository tripLedgers,
+                                 AccCommissionRateRepository commissionRates,
                                  SettingService settings,
                                  Clock clock) {
         this.accounts = accounts;
@@ -148,6 +178,7 @@ public class OpeningBalanceService {
         this.postings = postings;
         this.creditRequests = creditRequests;
         this.tripLedgers = tripLedgers;
+        this.commissionRates = commissionRates;
         this.settings = settings;
         this.clock = clock;
     }
@@ -365,13 +396,49 @@ public class OpeningBalanceService {
             movement.setAccountCode(account.getAccountCode());
             movement.setMovementType(MOVEMENT_ADJUST);
             movement.setFaceDelta(amount);
-            movement.setCostDelta(amount);
+            movement.setCostDelta(openingCostFor(account, amount));
             movement.setBatchId(null);
             movement.setVoucherId(voucherId);
             movement.setMovedAt(now);
             movement.setNote("Opening balance");
             floatMovements.saveAndFlush(movement);
         }
+    }
+
+    /**
+     * {@code COST_DELTA} for one float's opening {@code ADJUST} row — parity
+     * (equal to face) for a {@code TXN_RATE} wallet, always correct there by
+     * definition, or for a {@code BONUS_TOPUP} wallet with no operator/rate to
+     * estimate from. For a {@code BONUS_TOPUP} wallet WITH a configured
+     * {@code DIRECT} rate, the inverse {@code ManualVoucherService.expectedCostPaid}
+     * uses: {@code faceAmount ÷ (1 + rate)} — see the class doc's "Opening cost
+     * for a BONUS_TOPUP float" section for why parity was replaced here.
+     *
+     * <p>⚠ The lookup's {@code asOf} is {@code LocalDate.now(clock)} — the day
+     * this estimate is actually computed — NEVER {@code openingDate}. Found live
+     * (log §29, 2026-12-11): {@code acc_commission_rate}'s {@code EFFECTIVE_FROM}
+     * is always the seeding migration's own run date (never backdated to D — the
+     * migration table's rule is "no sale can post before the opening journal
+     * exists, so an earlier effective date cannot misdate anything"), so looking
+     * the rate up as of a historical {@code openingDate} finds nothing whenever
+     * the ledger is (re)opened for a date earlier than the day its migrations
+     * actually ran — exactly what redoing this rehearsal against a freshly
+     * reseeded database does — and silently falls back to parity, defeating this
+     * whole change. We are substituting the CURRENTLY effective rate as a stand-in
+     * for an unknowable historical one, so "currently effective" has to mean
+     * today, not the date being opened for.
+     */
+    private BigDecimal openingCostFor(AccAccount account, BigDecimal faceAmount) {
+        if (!BONUS_TOPUP.equals(account.getFloatPattern()) || account.getOperatorCode() == null) {
+            return faceAmount;
+        }
+        List<AccCommissionRate> found = commissionRates.lookup(account.getOperatorCode(), ROUTE_DIRECT,
+                "*", faceAmount, LocalDate.now(clock), PageRequest.of(0, 1));
+        if (found.isEmpty()) {
+            return faceAmount;
+        }
+        BigDecimal rate = found.get(0).rateAsFraction();
+        return faceAmount.divide(BigDecimal.ONE.add(rate), 2, RoundingMode.HALF_UP);
     }
 
     private void writeReconciliations(Plan plan, long voucherId, LocalDate openingDate,

@@ -117,7 +117,8 @@ class ManualVoucherServiceBonusTopupTest {
     @DisplayName("matches the configured rate exactly: posts with no note at all")
     void matchingRatioNeedsNoNote() {
         // FLOAT_ARTL / ARTL+DIRECT is seeded at 3.000000% (V25) — 970 paid for
-        // 1000 face is exactly that rate (WA = 0.97), zero deviation.
+        // 1000 face implies 1000/970 - 1 = 3.0928%, under 0.1 points from the
+        // configured 3%, well inside the 1-point threshold.
         VoucherResponse posted = service.postPurchase(
                 new PurchaseRequest(TODAY, "FLOAT_ARTL", new BigDecimal("1000.00"),
                         "CASH_RECHARGE", BigDecimal.ZERO, new BigDecimal("970.00"), null, null),
@@ -140,7 +141,8 @@ class ManualVoucherServiceBonusTopupTest {
                         "key-wild-ratio", NO_STAFF));
 
         assertTrue(refused.getMessage().contains("implies a bonus of"), refused.getMessage());
-        assertTrue(refused.getMessage().contains("90.29"), refused.getMessage());
+        // amount/costPaid - 1 = 1030.00/100.00 - 1 = 930.00%, not ARTL's configured 3%.
+        assertTrue(refused.getMessage().contains("930.00"), refused.getMessage());
         assertTrue(refused.getMessage().contains("3.00"), refused.getMessage());
         assertTrue(refused.getMessage().contains("narration"), refused.getMessage());
 
@@ -195,9 +197,9 @@ class ManualVoucherServiceBonusTopupTest {
         assertEquals("ARTL", expected.operatorCode());
         assertEquals(0, new BigDecimal("3.000000").compareTo(expected.ratePct()),
                 "ARTL/DIRECT's seeded rate (V25)");
-        assertEquals(new BigDecimal("970.00"), expected.expectedCostPaid(),
-                "1000.00 x (1 - 0.03) = 970.00, the same number that made "
-                        + "matchingRatioNeedsNoNote need no note");
+        assertEquals(new BigDecimal("970.87"), expected.expectedCostPaid(),
+                "1000.00 ÷ 1.03 = 970.87 — face = cost × (1 + rate), so recovering "
+                        + "cost from face is the inverse, not amount x (1 - rate)");
     }
 
     @Test

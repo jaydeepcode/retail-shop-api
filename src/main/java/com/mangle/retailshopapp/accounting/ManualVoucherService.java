@@ -533,8 +533,11 @@ public class ManualVoucherService {
             return;
         }
 
-        BigDecimal impliedRate = BigDecimal.ONE.subtract(
-                costPaid.divide(amount, 8, RoundingMode.HALF_UP));
+        // Same inverse as expectedCostPaid: face = cost × (1 + rate), so the
+        // bonus implied by what was actually entered is amount/costPaid − 1,
+        // never 1 − costPaid/amount (that's the other wallet pattern's formula).
+        BigDecimal impliedRate = amount.divide(costPaid, 8, RoundingMode.HALF_UP)
+                .subtract(BigDecimal.ONE);
         BigDecimal configuredRate = configured.get().rateAsFraction();
         BigDecimal deviationPoints = impliedRate.subtract(configuredRate).abs()
                 .multiply(new BigDecimal("100"));
@@ -584,9 +587,13 @@ public class ManualVoucherService {
         }
 
         AccCommissionRate rate = configured.get();
+        // BONUS_TOPUP's bonus is ADDED ON TOP of the cost paid (face = cost ×
+        // (1 + rate) — V37__Direct_floats_are_bonus_topup.sql, design-ledger.md
+        // §3.3 pattern 1), so recovering cost from a face amount is the inverse:
+        // cost = amount ÷ (1 + rate). NOT amount × (1 − rate), which is the
+        // sale-time TXN_RATE formula (FloatConsumption) and does not apply here.
         BigDecimal expected = positiveAmount
-                .multiply(BigDecimal.ONE.subtract(rate.rateAsFraction()))
-                .setScale(2, RoundingMode.HALF_UP);
+                .divide(BigDecimal.ONE.add(rate.rateAsFraction()), 2, RoundingMode.HALF_UP);
         return new ExpectedCostPaid(wallet.getAccountCode(), wallet.getOperatorCode(),
                 rate.getRatePct(), expected);
     }
@@ -617,7 +624,7 @@ public class ManualVoucherService {
      * @param ratePct          {@code acc_commission_rate.RATE_PCT} as seeded —
      *                         a percentage, e.g. {@code 3.000000} means 3%; null
      *                         when the operator has no rate on file
-     * @param expectedCostPaid {@code amount × (1 − ratePct/100)}, rounded to
+     * @param expectedCostPaid {@code amount ÷ (1 + ratePct/100)}, rounded to
      *                         the paisa; null whenever ratePct is
      */
     public record ExpectedCostPaid(String floatAccountCode, String operatorCode,
