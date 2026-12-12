@@ -246,7 +246,7 @@ class TicketBookingServiceTest {
         }
 
         @Test
-        @DisplayName("a funding account outside the four is refused")
+        @DisplayName("a funding account outside the six is refused")
         void unknownFundingAccount() {
             // CASH_WATER is a real, active account — and still not one this
             // business may fund a ticket from.

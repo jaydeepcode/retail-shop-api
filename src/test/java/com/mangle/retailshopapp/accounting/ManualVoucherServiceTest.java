@@ -701,6 +701,9 @@ class ManualVoucherServiceTest {
                     .filter(a -> "CASH_AND_BANK".equals(a.reportGroup()))
                     .map(AccountResponse::accountCode)
                     .toList();
+            // This container is pinned at V34 (class javadoc above) and never
+            // sees V40's BANK_FATHER_HDFC/BANK_FATHER_ICICI (log §29) — eight
+            // is still correct here, not ten.
             assertEquals(List.of("CASH_WATER", "CASH_RECHARGE", "CASH_TICKET", "CASH_SAFE",
                     "BANK_JANATA", "BANK_SELF", "BANK_WIFE", "BANK_FATHER"), codes,
                     "§1.3: 'that leaves eight accounts the endpoint will accept', in SORT_ORDER");

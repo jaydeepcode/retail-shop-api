@@ -94,10 +94,11 @@ class TicketControllerErrorsTest {
 
     @Test
     @WithMockUser(username = "staff", authorities = {"ROLE_USER"})
-    @DisplayName("an unknown funding account names the four that are allowed")
+    @DisplayName("an unknown funding account names the six that are allowed")
     void unknownFundingAccount() throws Exception {
-        postBooking(new UnknownFundingAccountException("BANK_HDFC",
-                List.of("BANK_JANATA", "BANK_SELF", "BANK_WIFE", "BANK_FATHER")))
+        postBooking(new UnknownFundingAccountException("BANK_AXIS",
+                List.of("BANK_JANATA", "BANK_SELF", "BANK_WIFE", "BANK_FATHER",
+                        "BANK_FATHER_HDFC", "BANK_FATHER_ICICI")))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("UNKNOWN_FUNDING_ACCOUNT"))
                 .andExpect(jsonPath("$.details.permitted").isArray())
