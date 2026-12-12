@@ -168,7 +168,7 @@ class ManualVoucherServiceBonusTopupTest {
     @Test
     @DisplayName("an operator with no configured rate at all skips the check silently")
     void noConfiguredRateSkipsTheCheck() {
-        // FLOAT_RJIO / RJIO+DIRECT is seeded too (V25, 2.500000%) - remove it to
+        // FLOAT_RJIO / RJIO+DIRECT is seeded too (V25, 3.000000%) - remove it to
         // simulate an operator this check has nothing to compare against. A
         // wildly-off ratio must still post, with no note, since there is no rate
         // on file to be wild relative to.

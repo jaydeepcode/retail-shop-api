@@ -42,8 +42,8 @@ SELECT 'V25: creating the commission rate table...' AS Status;
 -- ============================================================================
 -- ROUTE_CODE was added by log §8.3 before this table ever shipped, and it is not
 -- cosmetic: the same operator pays materially different rates by route, IN
--- OPPOSITE DIRECTIONS ACROSS THE BOOK. Airtel earns 3.00% direct against 0.80%
--- through A1Topup, while Vi earns 2.50% direct against 3.30% through A1Topup. No
+-- OPPOSITE DIRECTIONS ACROSS THE BOOK. Airtel earns 3.00% direct against 1.30%
+-- through A1Topup, while Vi earns 2.90% direct against 3.00% through A1Topup. No
 -- operator-only key can express that, and §2.4 resolves the float account from
 -- operator and route together, so a rate table keyed on operator alone would
 -- make the two halves of the posting rule disagree about what identifies a
@@ -140,10 +140,11 @@ DROP TRIGGER IF EXISTS trg_acc_commission_rate_bu;
 --
 -- PROVENANCE IS RECORDED IN THE NOTE, because it decides what may be changed
 -- silently. The A1Topup figures are read from the vendor portal's "My
--- Commission" screen and are authoritative. The three direct rates were given
--- from memory and are PROVISIONAL pending confirmation with the business
--- (log §13.4's last row — and they are self-correcting: sell one Rs 199 Airtel,
--- read the portal debit, r = 1 - debit/199).
+-- Commission" screen and are authoritative. The three mobile direct rates were
+-- originally given from memory and marked PROVISIONAL; confirmed with the
+-- business on 2026-12-12 (ARTL 3.00%, RJIO 3.00%, VI 2.90%) and updated here
+-- along with a refreshed A1Topup read for ARTL (1.30%), VI (3.00%) and AIRLTV
+-- (3.50%, was seeded at 4.00% from an earlier portal read).
 --
 -- A RATE THAT IS NOT YET KNOWN IS SEEDED AT ZERO, NEVER AT A GUESS (log §8.4).
 -- BIGTV is absent from the portal list, so it gets 0.000000 and a NOTE saying
@@ -165,16 +166,16 @@ INSERT INTO acc_commission_rate
     (OPERATOR_CODE, ROUTE_CODE, PLAN_TIER, MIN_AMOUNT, MAX_AMOUNT, RATE_PCT, EFFECTIVE_FROM, EFFECTIVE_TO, NOTE)
 SELECT src.OPERATOR_CODE, src.ROUTE_CODE, '*', 0.00, NULL, src.RATE_PCT, CURDATE(), NULL, src.NOTE
 FROM (
-  SELECT 'ARTL'    AS OPERATOR_CODE, 'DIRECT'  AS ROUTE_CODE, 3.000000 AS RATE_PCT, 'Provisional - from memory, confirm with the business' AS NOTE
-  UNION ALL SELECT 'ARTL',    'A1TOPUP', 0.800000, 'A1Topup portal, My Commission screen'
-  UNION ALL SELECT 'RJIO',    'DIRECT',  2.500000, 'Provisional - from memory, confirm with the business'
+  SELECT 'ARTL'    AS OPERATOR_CODE, 'DIRECT'  AS ROUTE_CODE, 3.000000 AS RATE_PCT, 'Confirmed with the business 2026-12-12' AS NOTE
+  UNION ALL SELECT 'ARTL',    'A1TOPUP', 1.300000, 'A1Topup portal, My Commission screen (refreshed 2026-12-12)'
+  UNION ALL SELECT 'RJIO',    'DIRECT',  3.000000, 'Confirmed with the business 2026-12-12'
   UNION ALL SELECT 'RJIO',    'A1TOPUP', 0.800000, 'A1Topup portal, My Commission screen'
-  UNION ALL SELECT 'VI',      'DIRECT',  2.500000, 'Provisional - from memory, confirm with the business. Was IDEA and VDFN, identical rates (log 2.4)'
-  UNION ALL SELECT 'VI',      'A1TOPUP', 3.300000, 'A1Topup portal. Was IDEA and VDFN, identical rates (log 2.4)'
+  UNION ALL SELECT 'VI',      'DIRECT',  2.900000, 'Confirmed with the business 2026-12-12. Was IDEA and VDFN, identical rates (log 2.4)'
+  UNION ALL SELECT 'VI',      'A1TOPUP', 3.000000, 'A1Topup portal (refreshed 2026-12-12). Was IDEA and VDFN, identical rates (log 2.4)'
   UNION ALL SELECT 'BSNL',    'A1TOPUP', 3.000000, 'A1Topup portal - STV and TOPUP both 3.00'
   UNION ALL SELECT 'DISHTV',  'A1TOPUP', 3.600000, 'A1Topup portal, My Commission screen'
   UNION ALL SELECT 'VIDCTV',  'A1TOPUP', 4.100000, 'A1Topup portal, My Commission screen'
-  UNION ALL SELECT 'AIRLTV',  'A1TOPUP', 4.000000, 'A1Topup portal, My Commission screen'
+  UNION ALL SELECT 'AIRLTV',  'A1TOPUP', 3.500000, 'A1Topup portal, My Commission screen (refreshed 2026-12-12, was 4.00)'
   UNION ALL SELECT 'TATASKY', 'A1TOPUP', 3.500000, 'A1Topup portal, My Commission screen'
   UNION ALL SELECT 'BIGTV',   'A1TOPUP', 0.000000, 'PROVISIONAL ZERO - absent from the portal list. Not a guess: sell one and read the portal debit (log 8.4)'
 ) AS src
