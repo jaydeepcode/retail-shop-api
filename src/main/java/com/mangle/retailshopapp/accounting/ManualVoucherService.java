@@ -422,6 +422,10 @@ public class ManualVoucherService {
                             + "BONUS_TOPUP): the face credited and the cash paid differ by the "
                             + "bonus ratio, and there is no default that is not a silent guess.");
             costPaid = paise(request.costPaid());
+            require(costPaid.signum() >= 0,
+                    "costPaid cannot be negative: " + costPaid + ". A float top-up either costs "
+                            + "something or costs nothing (a 100%-bonus top-up, costPaid 0) — "
+                            + "never a negative amount.");
             require(costPaid.compareTo(amount) <= 0,
                     "costPaid (" + costPaid + ") exceeds amount (" + amount + ") on "
                             + wallet.getAccountCode() + ": the bonus adds face for the same cash, "
@@ -450,14 +454,35 @@ public class ManualVoucherService {
         // (face) here would overstate the GL wallet and the source account by
         // exactly the bonus, every top-up, with the voucher still balancing
         // arithmetically around the wrong number.
-        List<VoucherLeg> legs = new ArrayList<>(3);
-        legs.add(VoucherLeg.debit(wallet.getAccountCode(), costPaid));
+        // A 100%-bonus top-up (costPaid == 0) has no cash leaving the source
+        // account and no cost basis entering the float, so the Dr <float> / Cr
+        // <source> pair above would both be zero-valued — refused outright by
+        // ck_line_nonzero ("a leg cannot be zero"). Substitute the same
+        // wash-account pattern LedgerCloseService.postFaceAdjustment uses for
+        // exactly this kind of "face moves, cost doesn't, no real account is
+        // touched" event: Dr FLOAT_FACE_ADJUSTMENT / Cr FLOAT_FACE_ADJUSTMENT for
+        // the face added. The float's own GL balance (cost basis) is correctly
+        // left unchanged — no cash means no cost increase — and so is the
+        // source account's.
+        List<VoucherLeg> legs = new ArrayList<>(4);
+        if (costPaid.signum() == 0) {
+            legs.addAll(VoucherLeg.washPair(LedgerCloseService.FLOAT_FACE_ADJUSTMENT, amount));
+            // No cost basis enters the float and no cash leaves source for the
+            // top-up itself, but a transfer fee — if one is somehow still
+            // present alongside a free top-up — is real cash, so source still
+            // carries it.
+            if (fee.signum() > 0) {
+                legs.add(VoucherLeg.credit(source.getAccountCode(), fee));
+            }
+        } else {
+            legs.add(VoucherLeg.debit(wallet.getAccountCode(), costPaid));
+            legs.add(VoucherLeg.credit(source.getAccountCode(), costPaid.add(fee)));
+        }
         if (fee.signum() > 0) {
             legs.add(VoucherLeg.debit(EXP_BANK_CHARGES, fee)
                     .withNarration("Transfer fee on " + amount + " into "
                             + wallet.getAccountCode()));
         }
-        legs.add(VoucherLeg.credit(source.getAccountCode(), costPaid.add(fee)));
 
         long voucherId = postings.post(new VoucherDraft(
                 "PURCHASE", request.voucherDate(), now, narration,
@@ -528,6 +553,20 @@ public class ManualVoucherService {
     private void requireBonusRatioPlausible(AccAccount wallet, BigDecimal amount,
                                             BigDecimal costPaid, LocalDate voucherDate,
                                             String narration) {
+        // A 100%-bonus top-up (the operator credited face for a sale incentive,
+        // no cash left any account) is the extreme case of an implausible ratio
+        // — amount.divide(costPaid) would throw on the zero rather than compute
+        // a ratio to compare. Skip the division and go straight to the
+        // narration requirement every implausible ratio already carries: always
+        // worth a sentence, never silently accepted.
+        if (costPaid.signum() == 0) {
+            require(narration != null && !narration.isBlank(),
+                    "costPaid is 0 on " + wallet.getAccountCode() + ": a 100%-bonus top-up (no "
+                            + "cash left any account) always needs a non-blank narration before "
+                            + "this posts.");
+            return;
+        }
+
         Optional<AccCommissionRate> configured = lookupDirectRate(wallet, amount, voucherDate);
         if (configured.isEmpty()) {
             return;

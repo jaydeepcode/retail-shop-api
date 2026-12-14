@@ -1,6 +1,7 @@
 package com.mangle.retailshopapp.accounting;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * One leg of a voucher to be posted.
@@ -26,6 +27,19 @@ public record VoucherLeg(
 
     public static VoucherLeg credit(String accountCode, BigDecimal amount) {
         return new VoucherLeg(accountCode, BigDecimal.ZERO, amount, null, null, null);
+    }
+
+    /**
+     * A same-account Dr/Cr pair for exactly {@code amount}: face moves, cost
+     * doesn't, no real account is touched. Shared by
+     * {@code LedgerCloseService.postFaceAdjustment} (removing face with no cost
+     * basis behind it) and {@code ManualVoucherService.postPurchase} (a 100%-bonus
+     * top-up, where {@code costPaid = 0}) — both need a balanced voucher where
+     * neither leg is a real cash movement, and {@code ck_line_nonzero} still
+     * demands something non-zero on each side.
+     */
+    public static List<VoucherLeg> washPair(String accountCode, BigDecimal amount) {
+        return List.of(debit(accountCode, amount), credit(accountCode, amount));
     }
 
     public VoucherLeg withParty(Integer partyCustId) {

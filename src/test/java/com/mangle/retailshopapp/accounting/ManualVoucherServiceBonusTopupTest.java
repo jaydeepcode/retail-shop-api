@@ -3,9 +3,11 @@ package com.mangle.retailshopapp.accounting;
 import com.mangle.retailshopapp.migration.PreCutoverMigrations;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -88,7 +90,11 @@ class ManualVoucherServiceBonusTopupTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        registry.add("spring.flyway.target", () -> "39");
+        // Raised 39 -> 42 for the free BONUS_TOPUP tests below: V42 relaxes
+        // ck_fbatch_pos so COST_PAID may be 0. V40/V41 are inert here (a bank
+        // seed and a customer-details backfill, neither of which this file's
+        // assertions touch).
+        registry.add("spring.flyway.target", () -> "42");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
@@ -238,5 +244,135 @@ class ManualVoucherServiceBonusTopupTest {
                 () -> service.expectedCostPaid("CASH_SAFE", new BigDecimal("500.00"), TODAY));
 
         assertTrue(refused.getMessage().contains("FLOAT_PATTERN"), refused.getMessage());
+    }
+
+    // ==================================================================
+    // costPaid = 0 — a 100%-bonus top-up: face moves, no cash does
+    // ==================================================================
+    //
+    // The operator credited face for a sale incentive and no real cash left
+    // any account. requireBonusRatioPlausible's own division
+    // (amount/costPaid) would throw on this before V42: ck_fbatch_pos
+    // (CHECK FACE_ADDED > 0 AND COST_PAID > 0, V24) refused the row outright
+    // at the database, found running the first version of these tests.
+
+    @Test
+    @DisplayName("⚠ costPaid=0 washes through FLOAT_FACE_ADJUSTMENT, not the float or source")
+    void freeBonusTopupPostsWashLegs() {
+        VoucherResponse posted = service.postPurchase(
+                new PurchaseRequest(TODAY, "FLOAT_RJIO", new BigDecimal("10000.00"),
+                        "CASH_RECHARGE", BigDecimal.ZERO, BigDecimal.ZERO, "IMPS-FREE-1",
+                        "operator credited full face as a sale incentive, no cash paid"),
+                "key-topup-free", NO_STAFF);
+
+        assertEquals(2, posted.legs().size());
+        List<VoucherResponse.Leg> washLegs = posted.legs().stream()
+                .filter(l -> l.accountCode().equals(LedgerCloseService.FLOAT_FACE_ADJUSTMENT))
+                .toList();
+        assertEquals(2, washLegs.size());
+        assertEquals(1, washLegs.stream()
+                .filter(l -> l.dr().compareTo(new BigDecimal("10000.00")) == 0).count());
+        assertEquals(1, washLegs.stream()
+                .filter(l -> l.cr().compareTo(new BigDecimal("10000.00")) == 0).count());
+
+        // No cash left source and no cost basis entered the float — this is
+        // the whole point of the substitution.
+        assertEquals(BigDecimal.ZERO.setScale(2), balanceOf("FLOAT_RJIO"));
+        assertEquals(BigDecimal.ZERO.setScale(2), balanceOf("CASH_RECHARGE"));
+        assertEquals(BigDecimal.ZERO.setScale(2),
+                balanceOf(LedgerCloseService.FLOAT_FACE_ADJUSTMENT),
+                "a wash account nets to zero by construction");
+
+        assertEquals(new BigDecimal("10000.00"), jdbc.queryForObject(
+                "SELECT FACE_DELTA FROM acc_float_movement WHERE VOUCHER_ID = ?",
+                BigDecimal.class, posted.voucherId()));
+        assertEquals(new BigDecimal("0.00"), jdbc.queryForObject(
+                "SELECT COST_DELTA FROM acc_float_movement WHERE VOUCHER_ID = ?",
+                BigDecimal.class, posted.voucherId()));
+        assertEquals("TOPUP", jdbc.queryForObject(
+                "SELECT MOVEMENT_TYPE FROM acc_float_movement WHERE VOUCHER_ID = ?",
+                String.class, posted.voucherId()));
+    }
+
+    @Test
+    @DisplayName("⚠ a free top-up drops WA, the ratio a sale reads next (§3.4)")
+    void freeTopupDropsTheWeightedAverageASaleReads() {
+        // A prior top-up at parity, so WA on this float starts at 1.0.
+        service.postPurchase(new PurchaseRequest(TODAY, "FLOAT_RJIO", new BigDecimal("10000.00"),
+                        "CASH_RECHARGE", BigDecimal.ZERO, new BigDecimal("10000.00"), null,
+                        "no bonus on this one"),
+                "key-topup-parity", NO_STAFF);
+        assertEquals(0, BigDecimal.ONE.compareTo(jdbc.queryForObject(
+                "SELECT SUM(COST_DELTA) / NULLIF(SUM(FACE_DELTA), 0) "
+                        + "FROM acc_float_movement WHERE ACCOUNT_CODE = 'FLOAT_RJIO'",
+                BigDecimal.class)));
+
+        // A 100%-bonus top-up doubles the face with no added cost: the next
+        // sale off this float reads a WA of 0.5, not 1.0, and recognises more
+        // margin accordingly — the live formula doing its job, with no
+        // special case written for this direction (unlike FACE_ADJUSTMENT's
+        // deliberate WA-preservation for the opposite one, log §26).
+        service.postPurchase(new PurchaseRequest(TODAY, "FLOAT_RJIO", new BigDecimal("10000.00"),
+                        "CASH_RECHARGE", BigDecimal.ZERO, BigDecimal.ZERO, null,
+                        "operator sale incentive, no cash paid"),
+                "key-topup-free-wa", NO_STAFF);
+
+        BigDecimal wa = jdbc.queryForObject(
+                "SELECT SUM(COST_DELTA) / NULLIF(SUM(FACE_DELTA), 0) "
+                        + "FROM acc_float_movement WHERE ACCOUNT_CODE = 'FLOAT_RJIO'",
+                BigDecimal.class);
+        assertEquals(0, new BigDecimal("0.5000").compareTo(wa.setScale(4, RoundingMode.HALF_UP)));
+    }
+
+    @Test
+    @DisplayName("422: costPaid=0 with no narration")
+    void freeBonusTopupNeedsANarration() {
+        LedgerPostingException refused = assertThrows(LedgerPostingException.class,
+                () -> service.postPurchase(new PurchaseRequest(TODAY, "FLOAT_VI",
+                                new BigDecimal("5000.00"), "CASH_RECHARGE", BigDecimal.ZERO,
+                                BigDecimal.ZERO, null, null),
+                        "key-topup-free-no-note", NO_STAFF));
+        assertTrue(refused.getMessage().contains("costPaid is 0"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("narration"), refused.getMessage());
+
+        // ⚠ Refused means refused: nothing posted, not even the wash/batch rows.
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM acc_voucher", Integer.class));
+    }
+
+    @Test
+    @DisplayName("422: a negative costPaid is still refused")
+    void negativeCostPaidIsRefused() {
+        LedgerPostingException refused = assertThrows(LedgerPostingException.class,
+                () -> service.postPurchase(new PurchaseRequest(TODAY, "FLOAT_ARTL",
+                                new BigDecimal("1000.00"), "CASH_RECHARGE", BigDecimal.ZERO,
+                                new BigDecimal("-100.00"), null, "typo'd a minus sign"),
+                        "key-negative-cost", NO_STAFF));
+        assertTrue(refused.getMessage().contains("costPaid cannot be negative"),
+                refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("a TXN_RATE wallet (A1Topup) is unaffected: costPaid=0 is the ordinary "
+            + "mismatch refusal")
+    void txnRateWalletCostPaidZeroIsOrdinaryMismatch() {
+        // FLOAT_A1TOPUP never became BONUS_TOPUP (V37 leaves it TXN_RATE), so
+        // costPaid=0 never reaches the wash-pair substitution at all — it is
+        // refused by the ordinary "cost equals face at parity" rule, same as
+        // any other costPaid that is not exactly amount.
+        LedgerPostingException refused = assertThrows(LedgerPostingException.class,
+                () -> service.postPurchase(new PurchaseRequest(TODAY, "FLOAT_A1TOPUP",
+                                new BigDecimal("100.00"), "CASH_RECHARGE", BigDecimal.ZERO,
+                                BigDecimal.ZERO, null, null),
+                        "key-a1-zero-cost", NO_STAFF));
+        assertTrue(refused.getMessage().contains("costPaid (0.00) differs from amount (100.00)"),
+                refused.getMessage());
+        assertTrue(refused.getMessage().contains("TXN_RATE"), refused.getMessage());
+    }
+
+    /** Through V26's view, which is what every report reads. */
+    private BigDecimal balanceOf(String code) {
+        return jdbc.queryForObject(
+                "SELECT BALANCE FROM acc_account_balance WHERE ACCOUNT_CODE = ?",
+                BigDecimal.class, code);
     }
 }

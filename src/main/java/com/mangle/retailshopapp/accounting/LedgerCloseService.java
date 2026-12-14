@@ -763,9 +763,8 @@ public class LedgerCloseService {
             narration = narration + " — " + note;
         }
 
-        List<VoucherLeg> legs = new ArrayList<>(List.of(
-                VoucherLeg.debit(FLOAT_FACE_ADJUSTMENT, faceVariance),
-                VoucherLeg.credit(FLOAT_FACE_ADJUSTMENT, faceVariance)));
+        List<VoucherLeg> legs = new ArrayList<>(
+                VoucherLeg.washPair(FLOAT_FACE_ADJUSTMENT, faceVariance));
 
         // §26: re-read fresh rather than trust a value computed before this face
         // move — and before a possible cost-side variance voucher a few lines up
