@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -101,6 +102,41 @@ public class RechargeResponseMapper {
                         operatorsByCode.get(r.getOperatorCode()),
                         routesByCode.get(r.getRouteCode())))
                 .toList();
+    }
+
+    /**
+     * History (#17), with the staff name history is otherwise missing
+     * (history.component.ts's "Two things missing here" note). One batched
+     * {@code findAllById} for the whole page rather than one lookup per row, for
+     * the same N+1 reason {@link #toRecharges} already batches the catalogues —
+     * {@code rc_user} is tiny, but a page is not one row.
+     *
+     * <p>{@code CRE_BY} is {@code NULL} for every row V15 backfilled, so
+     * {@code staffNamesById} is looked up only for the ids that are actually
+     * present; a recharge with no creator simply gets a {@code null} name.
+     */
+    @Transactional(readOnly = true)
+    public Page<RechargeResponse> toHistoryPage(Page<RcRecharge> page) {
+        List<RcRecharge> content = page.getContent();
+
+        Map<String, RcOperator> operatorsByCode = operators.findAll().stream()
+                .collect(Collectors.toMap(RcOperator::getOperatorCode, Function.identity()));
+        Map<String, RefRechargeRoute> routesByCode = routes.findAll().stream()
+                .collect(Collectors.toMap(RefRechargeRoute::getCode, Function.identity()));
+
+        List<Long> staffIds = content.stream()
+                .map(RcRecharge::getCreBy)
+                .filter(java.util.Objects::nonNull)
+                .map(Integer::longValue)
+                .distinct()
+                .toList();
+        Map<Long, String> staffNamesById = users.findAllById(staffIds).stream()
+                .collect(Collectors.toMap(u -> (long) u.getId(), User::getUsername));
+
+        return page.map(r -> RechargeResponse.from(r,
+                operatorsByCode.get(r.getOperatorCode()),
+                routesByCode.get(r.getRouteCode()),
+                r.getCreBy() == null ? null : staffNamesById.get(r.getCreBy().longValue())));
     }
 
     @Transactional(readOnly = true)
