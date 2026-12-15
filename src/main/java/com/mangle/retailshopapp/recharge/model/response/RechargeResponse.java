@@ -29,6 +29,11 @@ import com.mangle.retailshopapp.recharge.model.RefRechargeRoute;
  * <p>Every operator and route carries BOTH its code and a human name (§6.1), so
  * the UI never has to know that {@code RJIO} means Jio or that {@code SRVTEB} is
  * a route in disguise.
+ *
+ * <p>{@code staffName} is {@code null} for every backfilled row ({@code CRE_BY}
+ * is {@code NULL} for V15's legacy rows, design-domain.md §4.4) and for any
+ * recharge taken before this field existed — a missing name on history is
+ * expected, not an error.
  */
 public record RechargeResponse(
         int rechargeId,
@@ -48,9 +53,15 @@ public record RechargeResponse(
         Integer retryOfRechargeId,
         String failureReason,
         LocalDateTime rechargeAt,
-        LocalDateTime statusChangedAt) {
+        LocalDateTime statusChangedAt,
+        String staffName) {
 
     public static RechargeResponse from(RcRecharge r, RcOperator operator, RefRechargeRoute route) {
+        return from(r, operator, route, null);
+    }
+
+    public static RechargeResponse from(RcRecharge r, RcOperator operator, RefRechargeRoute route,
+                                         String staffName) {
         return new RechargeResponse(
                 r.getRechargeId(),
                 "R-" + r.getRechargeId(),
@@ -71,6 +82,7 @@ public record RechargeResponse(
                 r.getFailedRechargeId(),
                 r.getFailureReason(),
                 r.getRechargeDttm(),
-                r.getStatusChangedAt());
+                r.getStatusChangedAt(),
+                staffName);
     }
 }

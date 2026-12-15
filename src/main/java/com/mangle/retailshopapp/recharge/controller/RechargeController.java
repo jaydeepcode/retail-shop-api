@@ -774,7 +774,7 @@ public class RechargeController {
                 fy.startDate(),
                 fy.endDate(),
                 historyService.dataAvailableFrom(),
-                PageResponse.of(result.page().map(mapper::toRecharge)));
+                PageResponse.of(mapper.toHistoryPage(result.page())));
     }
 
     /**
