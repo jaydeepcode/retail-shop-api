@@ -53,7 +53,7 @@ public enum FailureResolution {
         return switch (status) {
             case RETRIED -> RETRIED;
             case REFUNDED -> REFUNDED;
-            case AWAITING_RECHARGE, COMPLETED, FAILED, VOIDED -> NONE;
+            case AWAITING_RECHARGE, PENDING, COMPLETED, FAILED, VOIDED -> NONE;
         };
     }
 
@@ -64,7 +64,7 @@ public enum FailureResolution {
     public static RechargeStatus wireStatus(RechargeStatus status) {
         return switch (status) {
             case RETRIED, REFUNDED -> RechargeStatus.FAILED;
-            case AWAITING_RECHARGE, COMPLETED, FAILED, VOIDED -> status;
+            case AWAITING_RECHARGE, PENDING, COMPLETED, FAILED, VOIDED -> status;
         };
     }
 
