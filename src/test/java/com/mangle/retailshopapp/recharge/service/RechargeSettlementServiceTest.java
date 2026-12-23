@@ -3,6 +3,7 @@ package com.mangle.retailshopapp.recharge.service;
 import com.mangle.retailshopapp.migration.PreCutoverMigrations;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import com.mangle.retailshopapp.accounting.LedgerPostingService;
+import com.mangle.retailshopapp.accounting.ManualVoucherService;
+import com.mangle.retailshopapp.accounting.model.request.PurchaseRequest;
 import com.mangle.retailshopapp.apierror.FloatAccountNotDerivableException;
 import com.mangle.retailshopapp.apierror.LinesDoNotSumException;
 import com.mangle.retailshopapp.config.ClockConfig;
@@ -60,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
          RechargeLedgerPostings.class, LedgerPostingService.class,
          OperatorConfigService.class, CustomerDirectoryService.class,
          CreditLedgerService.class, SettingService.class, ClockConfig.class,
-         OwnerOnlyGate.class})
+         OwnerOnlyGate.class, ManualVoucherService.class})
 @DisplayName("Settle and complete, end to end")
 class RechargeSettlementServiceTest {
 
@@ -81,7 +84,13 @@ class RechargeSettlementServiceTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        registry.add("spring.flyway.target", () -> "28");
+        // V44 added three nullable rc_recharge columns that RcRecharge now maps
+        // unconditionally (VENDOR_STATUS/VENDOR_MESSAGE/STATUS_CHECKED_AT) — any
+        // target below it fails every JPA insert with "unknown column", the
+        // same failure mode V36's own migration comment already named for
+        // rc_dishtv_dtls. Bumped 28 -> 44 for that reason alone; nothing this
+        // test asserts is gated to exactly V28.
+        registry.add("spring.flyway.target", () -> "44");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
@@ -95,11 +104,37 @@ class RechargeSettlementServiceTest {
     @Autowired
     private EntityManager em;
 
+    @Autowired
+    private ManualVoucherService vouchers;
+
     private int staffUserId;
 
     @BeforeEach
     void seedStaff() {
         staffUserId = insertStaffUser();
+    }
+
+    /**
+     * V37 made {@code FLOAT_ARTL} a {@code BONUS_TOPUP} wallet, so completing an
+     * ARTL recharge now reads a real {@code WA = SUM(COST_DELTA)/SUM(FACE_DELTA)}
+     * instead of the {@code WA_AT_PARITY} constant a {@code TXN_RATE} wallet gets
+     * — with no movement posted yet, that SQL aggregate is {@code NULL} and
+     * {@code FloatConsumption.of} refuses it. A top-up at parity (costPaid =
+     * amount) gives WA = 1.0, the same number every ARTL test here already
+     * implicitly assumed before this class's Flyway target moved past V37.
+     *
+     * <p>Funded from {@code BANK_JANATA}, not {@code CASH_RECHARGE}: several of
+     * these tests assert {@code CASH_RECHARGE}'s exact balance (e.g.
+     * {@code pendingClearsOnCompletion}, {@code withdrawingACompletedSaleReversesOnce}),
+     * and this fixture must not add an unrelated leg to the one account they
+     * scrutinize.
+     */
+    private void topUpArtlAtParity(String idempotencyKey) {
+        vouchers.postPurchase(new PurchaseRequest(LocalDate.now(), "FLOAT_ARTL",
+                new BigDecimal("100000.00"), "BANK_JANATA", BigDecimal.ZERO,
+                new BigDecimal("100000.00"), null,
+                "Test fixture: at-parity top-up so FLOAT_ARTL has a WA to read"),
+                idempotencyKey, staffUserId);
     }
 
     // ------------------------------------------------------------------
@@ -393,6 +428,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("CASH_RECHARGE and RCHG_PENDING net to zero once the recharge completes")
     void pendingClearsOnCompletion() {
+        topUpArtlAtParity("key-pending-topup");
+
         // The identity the two-stage design exists for: cash is recorded the
         // instant it is collected, and RCHG_PENDING holds it only until the
         // recharge happens. After completion the liability is clear and the money
@@ -548,6 +585,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("withdrawing a completed sale reverses it, and twice reverses once")
     void withdrawingACompletedSaleReversesOnce() {
+        topUpArtlAtParity("key-revvoid-topup");
+
         // ⚠ THIS USED TO DRIVE voidRecharge, removed on 2026-10-21. What it
         // asserts is about reverseCompletion's IDEMPOTENCY KEY and not about the
         // void path, and that key is unchanged — so the case is rewritten against
@@ -591,6 +630,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("⚠ a recharge whose operator was retired after the sale can still be completed")
     void retiredOperatorStillCompletes() {
+        topUpArtlAtParity("key-retired-topup");
+
         // FINDING 3. requireSelectable applies the PICKER's rule, which is right
         // for a new sale and wrong for one already taken: a recharge settled
         // before its operator was retired could never be completed, and its cash
@@ -665,6 +706,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("completing twice writes once and posts once")
     void completionIsIdempotent() {
+        topUpArtlAtParity("key-idem-topup");
+
         var settled = settlement.settle(
                 List.of(mobile("ARTL", "299.00", null)),
                 List.of(cash("299.00", "300.00")),
@@ -709,6 +752,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("an illegal transition is a 409 and writes nothing")
     void illegalTransition() {
+        topUpArtlAtParity("key-illegal-topup");
+
         var settled = settlement.settle(
                 List.of(mobile("ARTL", "199.00", null)),
                 List.of(cash("199.00", "199.00")),
@@ -735,6 +780,8 @@ class RechargeSettlementServiceTest {
     @Test
     @DisplayName("⚠ withdrawing a completed sale takes an OPTIONAL reason, and blank is not one")
     void withdrawalReasonIsOptional() {
+        topUpArtlAtParity("key-void-topup");
+
         // ⚠ THIS REPLACES voidNeedsReason, and the replacement is the decision.
         // log §7.1 attached a MANDATORY reason to VOIDED alone and called it "the
         // only control against using a void to refund a delivered recharge",

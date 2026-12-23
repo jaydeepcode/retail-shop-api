@@ -177,6 +177,30 @@ public class RcRecharge {
     @Column(name = "STATUS_CHANGED_BY")
     private Integer statusChangedBy;
 
+    /**
+     * Last raw vendor status string (V44, design-vendor-gateway.md §4.1). Not a
+     * substitute for {@code rc_vendor_call_log} — this is the cheap read for the
+     * UI and history list, denormalized from whichever call last updated it.
+     */
+    @Column(name = "VENDOR_STATUS", length = 45)
+    private String vendorStatus;
+
+    /**
+     * Last human-readable vendor message: the failure reason on a
+     * {@code FAILURE}, or the "integration trouble" note on a
+     * {@code VENDOR_ERROR} (§4.1).
+     */
+    @Column(name = "VENDOR_MESSAGE", length = 255)
+    private String vendorMessage;
+
+    /**
+     * When {@link #vendorStatus}/{@link #vendorMessage} were last actually
+     * refreshed by a real vendor call, so the counter screen's elapsed timer
+     * (§6.2) reflects a real check, not merely a render.
+     */
+    @Column(name = "STATUS_CHECKED_AT")
+    private LocalDateTime statusCheckedAt;
+
     /** What the customer paid for this line. */
     public BigDecimal lineTotal() {
         return amount.add(surcharge);
