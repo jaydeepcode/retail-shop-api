@@ -237,6 +237,67 @@ public class RechargeFulfilmentService {
     }
 
     /**
+     * A vendor gateway acknowledged the recharge but has not resolved it yet
+     * (design-vendor-gateway.md §4, §4.1). {@code AWAITING_RECHARGE → PENDING}
+     * only — no posting logic is reachable from here, which is §4.2.1's
+     * invariant by construction: this method never calls
+     * {@link RechargeLedgerPostings}.
+     *
+     * <p>A repeat call while already {@code PENDING} is the same idempotent
+     * no-op shape {@link #markCompleted}/{@link #markFailed} already use — a
+     * second poll result just refreshes the cheap display fields
+     * ({@code VENDOR_STATUS}/{@code VENDOR_MESSAGE}/{@code STATUS_CHECKED_AT})
+     * without re-transitioning or writing a second history row, because a poll
+     * and a staff override can race and the first one to arrive must win with
+     * no coordination needed (§5.2).
+     */
+    @Transactional
+    public RcRecharge markPending(int rechargeId, String vendorTxId, String vendorStatus,
+                                  String vendorMessage, LocalDateTime now) {
+        RcRecharge recharge = lockOrThrow(rechargeId);
+
+        if (recharge.getStatusCode() == RechargeStatus.PENDING) {
+            applyVendorFields(recharge, vendorTxId, vendorStatus, vendorMessage, now);
+            recharges.saveAndFlush(recharge);
+            return recharge;
+        }
+        assertLegal(recharge, RechargeStatus.PENDING);
+
+        applyVendorFields(recharge, vendorTxId, vendorStatus, vendorMessage, now);
+        apply(recharge, RechargeStatus.PENDING, null, null, now);
+        return recharge;
+    }
+
+    /**
+     * A gateway call failed for a reason that is NOT a recharge outcome — bad
+     * token, IP fell off a whitelist, vendor outage, a timeout (§3, §4.1).
+     *
+     * <p>⚠ {@code STATUS_CODE} NEVER MOVES FROM HERE. Treating a
+     * {@code VENDOR_ERROR} as a {@code FAILURE} would auto-refund a sale that
+     * might still succeed — this method only refreshes the cheap display
+     * fields so staff sees "something's wrong with the connection," not a
+     * status flip they did not ask for.
+     */
+    @Transactional
+    public RcRecharge recordVendorFault(int rechargeId, String vendorMessage, LocalDateTime now) {
+        RcRecharge recharge = lockOrThrow(rechargeId);
+        recharge.setVendorMessage(vendorMessage);
+        recharge.setStatusCheckedAt(now);
+        recharges.saveAndFlush(recharge);
+        return recharge;
+    }
+
+    private void applyVendorFields(RcRecharge recharge, String vendorTxId, String vendorStatus,
+                                   String vendorMessage, LocalDateTime now) {
+        if (vendorTxId != null && !vendorTxId.isBlank()) {
+            recharge.setExternalRef(vendorTxId.trim());
+        }
+        recharge.setVendorStatus(vendorStatus);
+        recharge.setVendorMessage(vendorMessage);
+        recharge.setStatusCheckedAt(now);
+    }
+
+    /**
      * Re-reads the row under a write lock (design-domain.md §5.4 step 1).
      *
      * <p>A plain read-then-write is genuinely racy under {@code REPEATABLE READ}:
