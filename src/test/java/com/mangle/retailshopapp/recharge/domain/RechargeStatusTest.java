@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.AWAITING_RECHARGE;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.COMPLETED;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.FAILED;
+import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.PENDING;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.REFUNDED;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.RETRIED;
 import static com.mangle.retailshopapp.recharge.domain.RechargeStatus.VOIDED;
@@ -22,7 +23,9 @@ class RechargeStatusTest {
     @Test
     @DisplayName("the legal transitions are exactly design-domain.md §5.4's table")
     void legalTransitions() {
-        assertEquals(EnumSet.of(COMPLETED, FAILED), allowedFrom(AWAITING_RECHARGE));
+        assertEquals(EnumSet.of(PENDING, COMPLETED, FAILED), allowedFrom(AWAITING_RECHARGE),
+                "v2 (design-vendor-gateway.md §5.6) adds PENDING alongside the original two");
+        assertEquals(EnumSet.of(COMPLETED, FAILED), allowedFrom(PENDING));
         assertEquals(EnumSet.of(FAILED), allowedFrom(COMPLETED),
                 "VOIDED was removed from this row on 2026-10-21");
         assertEquals(EnumSet.of(RETRIED, REFUNDED), allowedFrom(FAILED));
@@ -53,6 +56,7 @@ class RechargeStatusTest {
         // IS_RESOLVED flag — resolving moves it to a terminal status instead.
         assertFalse(FAILED.isTerminal());
         assertFalse(AWAITING_RECHARGE.isTerminal());
+        assertFalse(PENDING.isTerminal());
     }
 
     @Test
@@ -129,6 +133,7 @@ class RechargeStatusTest {
         // that has one. See FailureResolution's javadoc for why this is derived
         // rather than stored.
         assertEquals(FailureResolution.NONE, FailureResolution.of(AWAITING_RECHARGE));
+        assertEquals(FailureResolution.NONE, FailureResolution.of(PENDING));
         assertEquals(FailureResolution.NONE, FailureResolution.of(COMPLETED));
         assertEquals(FailureResolution.NONE, FailureResolution.of(FAILED));
         assertEquals(FailureResolution.NONE, FailureResolution.of(VOIDED));
@@ -136,6 +141,7 @@ class RechargeStatusTest {
         assertEquals(FailureResolution.REFUNDED, FailureResolution.of(REFUNDED));
 
         assertEquals(AWAITING_RECHARGE, FailureResolution.wireStatus(AWAITING_RECHARGE));
+        assertEquals(PENDING, FailureResolution.wireStatus(PENDING));
         assertEquals(COMPLETED, FailureResolution.wireStatus(COMPLETED));
         assertEquals(VOIDED, FailureResolution.wireStatus(VOIDED));
         assertEquals(FAILED, FailureResolution.wireStatus(FAILED));
@@ -158,10 +164,11 @@ class RechargeStatusTest {
     @Test
     @DisplayName("every enum constant is a seeded ref_recharge_status code")
     void matchesReferenceTable() {
-        // V9 seeds exactly these six. If a seventh is ever added to either side,
-        // this is the test that notices.
-        assertEquals(Set.of("AWAITING_RECHARGE", "COMPLETED", "FAILED", "VOIDED",
-                        "RETRIED", "REFUNDED"),
+        // V9 seeded six; V43 added PENDING as the seventh (design-vendor-gateway.md
+        // §5.6). If an eighth is ever added to either side, this is the test that
+        // notices.
+        assertEquals(Set.of("AWAITING_RECHARGE", "PENDING", "COMPLETED", "FAILED",
+                        "VOIDED", "RETRIED", "REFUNDED"),
                 EnumSet.allOf(RechargeStatus.class).stream()
                         .map(Enum::name).collect(java.util.stream.Collectors.toSet()));
     }

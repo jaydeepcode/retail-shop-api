@@ -75,6 +75,14 @@ public enum RechargeStatus {
     /** Staff has taken the money; the recharge has not been done yet. */
     AWAITING_RECHARGE,
 
+    /**
+     * Submitted to the vendor gateway, which replied {@code Pending} rather
+     * than a final outcome. Not terminal — resolved by a poll or (never built
+     * in v1) a webhook into {@code COMPLETED} or {@code FAILED}
+     * (design-vendor-gateway.md §5).
+     */
+    PENDING,
+
     /** Delivered. Counts toward the day's takings. Not terminal. */
     COMPLETED,
 
@@ -101,9 +109,10 @@ public enum RechargeStatus {
     REFUNDED;
 
     private static final Map<RechargeStatus, Set<RechargeStatus>> ALLOWED = Map.of(
-            AWAITING_RECHARGE, EnumSet.of(COMPLETED, FAILED),       // v2: + PENDING
+            AWAITING_RECHARGE, EnumSet.of(PENDING, COMPLETED, FAILED),
             // log §7.1 added VOIDED here too; it was removed 2026-10-21,
             // leaving VOIDED defined, terminal and unreachable.
+            PENDING,           EnumSet.of(COMPLETED, FAILED),
             COMPLETED,         EnumSet.of(FAILED),
             FAILED,            EnumSet.of(RETRIED, REFUNDED),
             VOIDED,            EnumSet.noneOf(RechargeStatus.class),
