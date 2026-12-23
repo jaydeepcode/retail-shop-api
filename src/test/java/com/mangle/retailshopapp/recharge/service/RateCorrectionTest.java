@@ -86,7 +86,11 @@ class RateCorrectionTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        registry.add("spring.flyway.target", () -> "39");
+        // V44 added three nullable rc_recharge columns RcRecharge now maps
+        // unconditionally — any target below it fails every JPA insert with
+        // "unknown column" (same failure mode V36's comment already named for
+        // rc_dishtv_dtls). Bumped 39 -> 44 for that reason alone.
+        registry.add("spring.flyway.target", () -> "44");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }

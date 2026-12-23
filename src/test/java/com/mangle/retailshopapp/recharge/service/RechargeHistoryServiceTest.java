@@ -22,6 +22,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import com.mangle.retailshopapp.accounting.LedgerPostingService;
+import com.mangle.retailshopapp.accounting.ManualVoucherService;
+import com.mangle.retailshopapp.accounting.model.request.PurchaseRequest;
 import com.mangle.retailshopapp.apierror.PaymentNotFound;
 import com.mangle.retailshopapp.config.ClockConfig;
 import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
@@ -57,7 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
          RechargeLedgerPostings.class, LedgerPostingService.class,
          OperatorConfigService.class, CustomerDirectoryService.class,
          CreditLedgerService.class, SettingService.class, FinancialYears.class,
-         ClockConfig.class, OwnerOnlyGate.class})
+         ClockConfig.class, OwnerOnlyGate.class, ManualVoucherService.class})
 @DisplayName("History, entry reads, and the day summary")
 class RechargeHistoryServiceTest {
 
@@ -78,7 +80,11 @@ class RechargeHistoryServiceTest {
         registry.add("spring.flyway.enabled", () -> "true");
         registry.add("spring.flyway.baseline-on-migrate", () -> "true");
         registry.add("spring.flyway.baseline-version", () -> "8");
-        registry.add("spring.flyway.target", () -> "28");
+        // V44 added three nullable rc_recharge columns RcRecharge now maps
+        // unconditionally — any target below it fails every JPA insert with
+        // "unknown column" (same failure mode V36's comment already named for
+        // rc_dishtv_dtls). Bumped 28 -> 44 for that reason alone.
+        registry.add("spring.flyway.target", () -> "44");
         registry.add("spring.flyway.locations", () -> PreCutoverMigrations.location());
         registry.add("spring.flyway.out-of-order", () -> "false");
     }
@@ -98,11 +104,34 @@ class RechargeHistoryServiceTest {
     @Autowired
     private EntityManager em;
 
+    @Autowired
+    private ManualVoucherService vouchers;
+
     private int staffUserId;
 
     @BeforeEach
     void seedStaff() {
         staffUserId = insertStaffUser();
+    }
+
+    /**
+     * V37 made {@code FLOAT_ARTL} a {@code BONUS_TOPUP} wallet, so completing an
+     * ARTL recharge reads a real {@code WA = SUM(COST_DELTA)/SUM(FACE_DELTA)}
+     * instead of the {@code WA_AT_PARITY} constant a {@code TXN_RATE} wallet
+     * gets — with no movement posted, that aggregate is {@code NULL} and
+     * {@code FloatConsumption.of} refuses it. A top-up at parity (costPaid =
+     * amount) gives WA = 1.0. Funded from {@code BANK_JANATA}, not
+     * {@code CASH_RECHARGE}: {@code tillReconcilesFromTwoSources} and
+     * {@code upiDoesNotEnterTheTill} read {@code CASH_RECHARGE}'s own ledger
+     * movement for the day, and this fixture must not add an unrelated leg to
+     * the one account they scrutinize.
+     */
+    private void topUpArtlAtParity(String idempotencyKey) {
+        vouchers.postPurchase(new PurchaseRequest(LocalDate.now(), "FLOAT_ARTL",
+                new BigDecimal("100000.00"), "BANK_JANATA", BigDecimal.ZERO,
+                new BigDecimal("100000.00"), null,
+                "Test fixture: at-parity top-up so FLOAT_ARTL has a WA to read"),
+                idempotencyKey, staffUserId);
     }
 
     // ------------------------------------------------------------------
@@ -164,6 +193,8 @@ class RechargeHistoryServiceTest {
         @Test
         @DisplayName("⚠ a failed recharge leaves the drawer over, and heldPending says by how much")
         void failureExplainsTheGap() {
+            topUpArtlAtParity("key-sum-3-topup");
+
             // §7.1(c): "cash in the drawer will not equal takings whenever a
             // recharge has failed and not yet been refunded. That is correct —
             // the money is held pending — and it is exactly what the end-of-day
@@ -404,6 +435,8 @@ class RechargeHistoryServiceTest {
         @Test
         @DisplayName("a withdrawn sale drops out of takings for free")
         void withdrawnSaleDropsOut() {
+            topUpArtlAtParity("key-sum-7-topup");
+
             // design-domain.md §5.2's reason for making this a status change
             // rather than a ledger-only correction: the takings query already
             // filters on COMPLETED, so moving the status is what fixes the
