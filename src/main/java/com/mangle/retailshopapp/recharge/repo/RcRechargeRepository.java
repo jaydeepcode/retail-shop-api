@@ -1,5 +1,6 @@
 package com.mangle.retailshopapp.recharge.repo;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -87,4 +88,22 @@ public interface RcRechargeRepository extends JpaRepository<RcRecharge, Integer>
     long countOpenAttemptsOnLine(@Param("txnId") Integer txnId,
                                  @Param("seqNo") Integer seqNo,
                                  @Param("openStatuses") List<RechargeStatus> openStatuses);
+
+    /**
+     * The background poll's own sweep (design-vendor-gateway.md §5.1.2):
+     * every {@code PENDING} row still within the 60-minute automatic cutoff
+     * ({@code RechargeGatewayService.PENDING_AUTO_POLL_CUTOFF_MINUTES}).
+     * Rows older than {@code cutoff} are deliberately EXCLUDED — past that
+     * mark, automatic polling stops entirely and only a staff-triggered
+     * {@code check-status} call (or the stuck-worklist entry,
+     * {@code RechargeOpenItemsRepository.findUnresolvedFailures}) reaches
+     * them. Vendor-agnostic on purpose: this covers every vendor, not just
+     * A1Topup, with no change needed when a second one arrives.
+     */
+    @Query("""
+            select r from RcRecharge r
+             where r.statusCode = com.mangle.retailshopapp.recharge.domain.RechargeStatus.PENDING
+               and r.statusChangedAt >= :cutoff
+            """)
+    List<RcRecharge> findPollablePending(@Param("cutoff") LocalDateTime cutoff);
 }

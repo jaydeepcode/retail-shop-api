@@ -28,6 +28,7 @@ import com.mangle.retailshopapp.recharge.domain.ServiceType;
 import com.mangle.retailshopapp.recharge.gateway.FakeA1TopupGateway;
 import com.mangle.retailshopapp.recharge.gateway.RechargeGateway;
 import com.mangle.retailshopapp.recharge.model.RcRecharge;
+import com.mangle.retailshopapp.recharge.repo.RcVendorOperatorMapRepository;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedRecharge;
 import com.mangle.retailshopapp.recharge.service.RechargeSettlementService.RequestedTender;
 import com.mangle.retailshopapp.settings.SettingService;
@@ -41,15 +42,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code submit → PENDING → checkStatus → resolve}, end to end against the
- * fake adapter (design-vendor-gateway.md §7 step 3).
+ * fake adapter (design-vendor-gateway.md §7 steps 3 and 5).
  *
- * <p>Deliberately does NOT go through {@code POST /recharge/transactions}'s
- * controller or wire {@link RechargeGatewayService} into
- * {@link RechargeSettlementService#settle} — that integration is a later
- * step's job (§4.3's transaction-boundary verification, step 7). This test
- * calls {@code settle()} only to get a realistic {@code AWAITING_RECHARGE}
- * row with a real basket/item-line behind it, then drives
- * {@link RechargeGatewayService} directly.
+ * <p>Most cases call {@code settle()} only to get a realistic
+ * {@code AWAITING_RECHARGE} row with a real basket/item-line behind it, then
+ * drive {@link RechargeGatewayService} directly — the same shape step 3
+ * tested. {@link #submitAllIsWhatTheControllerCallsAfterSettleCommits} tests
+ * the actual composition {@code RechargeController#settle} uses
+ * ({@code settle()} then {@code gateway.submitAll(...)}, called from
+ * OUTSIDE the settle transaction, §4.3/§7 step 5) — not through the
+ * controller/HTTP layer itself, which this module does not unit-test
+ * (no existing precedent for it; the controller is thin and delegates here).
  */
 @Testcontainers(disabledWithoutDocker = true)
 @DataJpaTest
@@ -95,8 +98,8 @@ class RechargeGatewayServiceTest {
      */
     static class FakeGatewayTestConfig {
         @Bean(FakeA1TopupGateway.VENDOR_CODE)
-        RechargeGateway a1topupGateway() {
-            return new FakeA1TopupGateway();
+        RechargeGateway a1topupGateway(RcVendorOperatorMapRepository operatorMap) {
+            return new FakeA1TopupGateway(operatorMap);
         }
     }
 
@@ -117,6 +120,16 @@ class RechargeGatewayServiceTest {
     @BeforeEach
     void seedStaff() {
         staffUserId = insertStaffUser();
+        // Test-only mapping, not a production seed (rc_vendor_operator_map has
+        // zero real rows as of this step — see design-vendor-gateway.md §12.2's
+        // open item). FakeA1TopupGateway now gates on this map matching the
+        // real adapter, so these tests need SOME row for BSNL to keep
+        // exercising the sandbox-mechanics path at all.
+        em.createNativeQuery("INSERT INTO rc_vendor_operator_map "
+                        + "(VENDOR_CODE, OPERATOR_CODE, VENDOR_OPERATOR_CODE) "
+                        + "VALUES ('A1TOPUP_API', 'BSNL', 'BR')")
+                .executeUpdate();
+        em.flush();
     }
 
     @Test
@@ -136,6 +149,27 @@ class RechargeGatewayServiceTest {
         assertEquals(RechargeStatus.AWAITING_RECHARGE, result.getStatusCode());
         assertEquals(0L, count("SELECT COUNT(*) FROM rc_vendor_call_log "
                 + "WHERE RECHARGE_ID = " + rechargeId));
+    }
+
+    @Test
+    @DisplayName("⚠ route has a vendor but the operator has no rc_vendor_operator_map row: "
+            + "CONFIG error, stays manual, digit ignored")
+    void routeEligibleButOperatorUnmappedStaysManual() {
+        // DISHTV defaults to A1TOPUP (a route WITH an active vendor), but only
+        // BSNL got a mapping row in this fixture - DISHTV is deliberately left
+        // unmapped, matching rc_vendor_operator_map's real, empty state (§12.2).
+        // "9000000001" ends in a digit that would mean instant Success if the
+        // fake ignored the mapping - the point of this test.
+        int rechargeId = settleOne("DISHTV", "9000000001");
+
+        RcRecharge result = gateway.submit(rechargeId);
+
+        assertEquals(RechargeStatus.AWAITING_RECHARGE, result.getStatusCode(),
+                "unmapped must never resolve, no matter what the digit would have meant");
+        assertTrue(result.getVendorMessage().contains("DISHTV"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM rc_vendor_call_log "
+                + "WHERE RECHARGE_ID = " + rechargeId + " AND OUTCOME = 'VENDOR_ERROR' "
+                + "AND ERROR_CATEGORY = 'CONFIG'"));
     }
 
     @Test
@@ -242,6 +276,25 @@ class RechargeGatewayServiceTest {
         assertEquals(1L, count("SELECT COUNT(*) FROM rc_vendor_call_log "
                 + "WHERE RECHARGE_ID = " + rechargeId),
                 "the second submit() call never reached the gateway at all");
+    }
+
+    @Test
+    @DisplayName("submitAll is the exact composition RechargeController#settle uses")
+    void submitAllIsWhatTheControllerCallsAfterSettleCommits() {
+        var settled = settlement.settle(
+                List.of(new RequestedRecharge(ServiceType.MOBILE, "9000000001", "BSNL",
+                        new BigDecimal("199.00"), null)),
+                List.of(new RequestedTender(SettlementMethod.CASH, new BigDecimal("199.00"),
+                        new BigDecimal("199.00"), null, null, null)),
+                staffUserId, "key-gw-submitall-" + System.nanoTime());
+        // The raw object settle() returns is still AWAITING_RECHARGE - it was
+        // materialised INSIDE that transaction, before submitAll ever runs.
+        assertEquals(RechargeStatus.AWAITING_RECHARGE, settled.recharges().get(0).getStatusCode());
+
+        var withGatewayOutcome = settled.withRecharges(gateway.submitAll(settled.recharges()));
+
+        assertEquals(RechargeStatus.COMPLETED, withGatewayOutcome.recharges().get(0).getStatusCode(),
+                "the same response the controller returns must already reflect this (§5.0)");
     }
 
     @Test

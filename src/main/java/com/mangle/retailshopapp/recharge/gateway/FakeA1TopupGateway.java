@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
+import com.mangle.retailshopapp.recharge.repo.RcVendorOperatorMapRepository;
+
 /**
  * A no-op stand-in for A1Topup's real HTTP API, built and tested before any
  * real network client exists (design-vendor-gateway.md §7 step 3).
@@ -32,6 +34,18 @@ import org.springframework.stereotype.Component;
  * same bean name ({@value #VENDOR_CODE}) so exactly one of the two is ever on
  * the classpath's active profile at a time, with no {@code if} anywhere
  * choosing between them.
+ *
+ * <p>Added when wiring {@code submit()} into the live settlement flow (§7
+ * step 5): this fake now ALSO consults {@code rc_vendor_operator_map},
+ * matching {@code A1TopupGateway}'s own gate. Without it, this fake would
+ * resolve any operator deterministically by target number regardless of
+ * whether it is actually mapped, while the real adapter refuses an unmapped
+ * one with {@code CONFIG}. Since {@code rc_vendor_operator_map} has zero
+ * rows as of this step, that mismatch would have made auto-submit silently
+ * resolve every A1TOPUP-routed sale across the entire existing test suite
+ * the moment it was wired in. Matching the real gate here is what makes
+ * that wiring a safe no-op until real mappings exist, in test environments
+ * exactly as in production.
  */
 @Component(FakeA1TopupGateway.VENDOR_CODE)
 @Profile("!prod")
@@ -44,6 +58,8 @@ public class FakeA1TopupGateway implements RechargeGateway {
 
     private static final BigDecimal FAKE_BALANCE = new BigDecimal("50000.00");
 
+    private final RcVendorOperatorMapRepository operatorMap;
+
     /**
      * {@code orderId -> the outcome checkStatus will resolve to}. Keyed by OUR
      * OWN order id, never the vendor's txid — A1Topup's real status poll is
@@ -53,8 +69,18 @@ public class FakeA1TopupGateway implements RechargeGateway {
      */
     private final Map<String, GatewayOutcome> pendingResolutions = new ConcurrentHashMap<>();
 
+    public FakeA1TopupGateway(RcVendorOperatorMapRepository operatorMap) {
+        this.operatorMap = operatorMap;
+    }
+
     @Override
     public GatewayResult submit(GatewaySubmitRequest request) {
+        if (operatorMap.findByVendorCodeAndOperatorCode(VENDOR_CODE, request.operatorCode()).isEmpty()) {
+            return GatewayResult.vendorError(
+                    "No A1Topup operator mapping for " + request.operatorCode()
+                            + " (rc_vendor_operator_map)", "CONFIG");
+        }
+
         String number = request.targetNumber();
         if (VENDOR_ERROR_SENTINEL.equals(number)) {
             return GatewayResult.vendorError(
