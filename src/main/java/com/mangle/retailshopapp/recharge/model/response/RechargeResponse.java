@@ -34,6 +34,13 @@ import com.mangle.retailshopapp.recharge.model.RefRechargeRoute;
  * is {@code NULL} for V15's legacy rows, design-domain.md §4.4) and for any
  * recharge taken before this field existed — a missing name on history is
  * expected, not an error.
+ *
+ * <p>{@code vendorStatus}/{@code vendorMessage}/{@code statusCheckedAt} are
+ * design-vendor-gateway.md §11's three new fields — the cheap, denormalized
+ * read {@code rc_vendor_call_log}'s own drill-down exists alongside, not
+ * instead of (§4.1). All three stay {@code null} for any recharge no vendor
+ * has ever touched, which is every recharge until a real
+ * {@code rc_vendor_operator_map} mapping exists.
  */
 public record RechargeResponse(
         int rechargeId,
@@ -54,7 +61,10 @@ public record RechargeResponse(
         String failureReason,
         LocalDateTime rechargeAt,
         LocalDateTime statusChangedAt,
-        String staffName) {
+        String staffName,
+        String vendorStatus,
+        String vendorMessage,
+        LocalDateTime statusCheckedAt) {
 
     public static RechargeResponse from(RcRecharge r, RcOperator operator, RefRechargeRoute route) {
         return from(r, operator, route, null);
@@ -83,6 +93,9 @@ public record RechargeResponse(
                 r.getFailureReason(),
                 r.getRechargeDttm(),
                 r.getStatusChangedAt(),
-                staffName);
+                staffName,
+                r.getVendorStatus(),
+                r.getVendorMessage(),
+                r.getStatusCheckedAt());
     }
 }

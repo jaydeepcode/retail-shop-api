@@ -1,5 +1,6 @@
 package com.mangle.retailshopapp.recharge.repo;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -14,10 +15,17 @@ import com.mangle.retailshopapp.recharge.model.RcRecharge;
 /**
  * Open items — the worklist and unresolved failures.
  *
- * <p>⚠ NO METHOD HERE TAKES A DATE, AND NONE MAY BE ADDED. That is requirement
- * 9's structural enforcement (design-domain.md §7.1(d)): the financial year is a
+ * <p>⚠ NO METHOD HERE MAY TAKE A FINANCIAL-YEAR SCOPE. That is requirement 9's
+ * structural enforcement (design-domain.md §7.1(d)): the financial year is a
  * view filter and must never scope open items. A year filter cannot leak in
  * without someone editing this interface and noticing this comment.
+ *
+ * <p>{@link #findUnresolvedFailures}'s {@code pendingStuckCutoff} is NOT that
+ * — it is an elapsed-time operational threshold ("has this been PENDING over
+ * 60 minutes"), not a calendar filter, and it widens what counts as open
+ * rather than narrowing it. The distinction this class actually enforces is
+ * "never fewer open items because of when it happened," which this
+ * parameter does not violate.
  *
  * <p>Extends Spring Data's bare {@code Repository} rather than
  * {@code JpaRepository} for the same reason — inheriting {@code findAll(Example)}
@@ -51,21 +59,38 @@ public interface RechargeOpenItemsRepository extends Repository<RcRecharge, Inte
                                   Pageable pageable);
 
     /**
-     * Unresolved failures.
+     * Unresolved failures, plus any {@code PENDING} row stuck past the
+     * 60-minute mark.
      *
-     * <p>⚠ ONE STATUS, NOT A PAIR. design-api.md §3.2 endpoint #11 describes this
-     * as "{@code status=FAILED, resolution=NONE}", but on this schema a resolved
-     * failure has MOVED to {@code RETRIED} or {@code REFUNDED} — §5.2: "no extra
-     * {@code IS_RESOLVED} flag". So {@code STATUS_CODE = 'FAILED'} is exactly the
-     * unresolved set, and adding a second predicate would be a no-op that implied
-     * a column exists.
+     * <p>⚠ ONE STATUS, NOT A PAIR, for the {@code FAILED} half. design-api.md
+     * §3.2 endpoint #11 describes this as "{@code status=FAILED,
+     * resolution=NONE}", but on this schema a resolved failure has MOVED to
+     * {@code RETRIED} or {@code REFUNDED} — §5.2: "no extra
+     * {@code IS_RESOLVED} flag". So {@code STATUS_CODE = 'FAILED'} is exactly
+     * the unresolved set, and adding a second predicate there would be a
+     * no-op that implied a column exists.
+     *
+     * <p>The {@code PENDING} half was added for design-vendor-gateway.md
+     * §5.1/§6.2: "the same visibility {@code GET .../failures} already gives
+     * an unresolved {@code FAILED} row, extended to a {@code PENDING} row
+     * this old, so a stuck recharge doesn't just silently stop being checked
+     * with nobody noticing." {@code pendingStuckCutoff} is a parameter rather
+     * than {@code CURRENT_TIMESTAMP} in the query so the caller's
+     * {@code Clock} stays the one source of "now" (as {@code ClockConfig}'s
+     * own javadoc requires) and so a test can assert the exact 60-minute
+     * boundary without a real clock. ⚠ Still not a date FILTER in the sense
+     * this class's own javadoc forbids — it is an elapsed-time threshold on
+     * an open item, not a financial-year scope.
      */
     @Query("""
             select r from RcRecharge r
              where r.statusCode = com.mangle.retailshopapp.recharge.domain.RechargeStatus.FAILED
+                or (r.statusCode = com.mangle.retailshopapp.recharge.domain.RechargeStatus.PENDING
+                    and r.statusChangedAt < :pendingStuckCutoff)
              order by r.rechargeDttm asc
             """)
-    Page<RcRecharge> findUnresolvedFailures(Pageable pageable);
+    Page<RcRecharge> findUnresolvedFailures(@Param("pendingStuckCutoff") LocalDateTime pendingStuckCutoff,
+                                            Pageable pageable);
 
     /**
      * Everything not in a terminal status, for the end-of-day open exposure

@@ -319,5 +319,16 @@ public class RechargeSettlementService {
     /** Everything the response needs, materialised inside the transaction. */
     public record Settled(int paymentId, SettlementPlan plan, List<RcRecharge> recharges,
                           Outstanding creditPosition, LocalDateTime takenAt) {
+
+        /**
+         * A copy with {@link #recharges} replaced — for
+         * {@code RechargeController#settle} to fold
+         * {@code RechargeGatewayService.submitAll}'s post-commit result back
+         * in before building the response (§4.3, §7 step 5), without this
+         * record losing its {@code final} fields' immutability guarantee.
+         */
+        public Settled withRecharges(List<RcRecharge> updated) {
+            return new Settled(paymentId, plan, updated, creditPosition, takenAt);
+        }
     }
 }

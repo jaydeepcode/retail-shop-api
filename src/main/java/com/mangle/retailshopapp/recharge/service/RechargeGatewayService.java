@@ -2,9 +2,12 @@ package com.mangle.retailshopapp.recharge.service;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import com.mangle.retailshopapp.apierror.RechargeNotFound;
@@ -31,13 +34,30 @@ import com.mangle.retailshopapp.recharge.repo.RcVendorRepository;
  * transaction, then hands the result to {@link #applyOutcome}, which is the
  * only transactional step and does no I/O of its own beyond the database.
  *
- * <p>Not yet wired into {@code POST /recharge/transactions} or any scheduler —
- * that is step 5's job (the poll job and the {@code check-status} endpoint).
- * This class is callable and fully tested end-to-end against the fake adapter
- * on its own, which is this step's actual scope.
+ * <p>{@link #submitAll} is what {@code RechargeController#settle} calls
+ * immediately after {@code RechargeSettlementService.settle()}'s own
+ * transaction has already committed (§4.3, §7 step 5) — never from inside
+ * it. The common case needs no polling at all: a vendor that resolves
+ * synchronously (§5.0) means the same HTTP response that took the payment
+ * already reflects {@code COMPLETED}/{@code FAILED}.
  */
 @Service
 public class RechargeGatewayService {
+
+    private static final Logger log = LoggerFactory.getLogger(RechargeGatewayService.class);
+
+    /**
+     * Decided 2026-12-22 (§5.1, §6.2): both poll cadences stop automatically
+     * once a recharge has been {@code PENDING} this long — A1Topup's own
+     * sandbox norm is ~1 minute (§1), so anything still unresolved an hour
+     * later is an anomaly generic re-polling isn't fixing on its own. The
+     * SAME threshold is also when the row joins {@code GET .../failures}'s
+     * worklist (§5.1's "the row also surfaces... regardless of whether
+     * staff is still looking at it") — one number, two consumers
+     * ({@link com.mangle.retailshopapp.recharge.job.RechargeGatewayPollJob}
+     * and {@code RechargeController#failures}), so they cannot drift apart.
+     */
+    public static final long PENDING_AUTO_POLL_CUTOFF_MINUTES = 60;
 
     private final RcRechargeRepository recharges;
     private final RcVendorRepository vendors;
@@ -57,6 +77,33 @@ public class RechargeGatewayService {
         this.fulfilment = fulfilment;
         this.gatewaysByVendorCode = gatewaysByVendorCode;
         this.clock = clock;
+    }
+
+    /**
+     * {@link #submit} for every line a settle just created, called from
+     * OUTSIDE the settle transaction. ⚠ NEVER LETS ONE LINE'S FAILURE HIDE
+     * THE PAYMENT: a slow, failed, or unreachable vendor call degrades
+     * gracefully to the fully-manual experience for that one line rather
+     * than threatening a response for money already taken and already
+     * committed (§4.3) — so an unexpected exception from {@link #submit}
+     * itself (not a {@link com.mangle.retailshopapp.recharge.gateway.GatewayResult},
+     * which this class's gateways never throw as an exception, but
+     * something genuinely unexpected, e.g. a lock timeout) is caught and
+     * logged, and that one line is returned unchanged rather than losing
+     * the whole response.
+     */
+    public List<RcRecharge> submitAll(List<RcRecharge> justSettled) {
+        return justSettled.stream()
+                .map(r -> {
+                    try {
+                        return submit(r.getRechargeId());
+                    } catch (RuntimeException e) {
+                        log.error("submit() failed unexpectedly for recharge {}; leaving it "
+                                + "AWAITING_RECHARGE for manual handling", r.getRechargeId(), e);
+                        return r;
+                    }
+                })
+                .toList();
     }
 
     /**

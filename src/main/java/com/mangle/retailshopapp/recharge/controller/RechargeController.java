@@ -69,6 +69,8 @@ import com.mangle.retailshopapp.recharge.model.response.RetryRechargeResponse;
 import com.mangle.retailshopapp.recharge.model.response.SupersedeRateResponse;
 import com.mangle.retailshopapp.recharge.model.response.TransactionResponse;
 import com.mangle.retailshopapp.recharge.model.response.TvConnectionResponse;
+import com.mangle.retailshopapp.recharge.model.response.VendorCallLogResponse;
+import com.mangle.retailshopapp.recharge.repo.RcVendorCallLogRepository;
 import com.mangle.retailshopapp.recharge.repo.RechargeOpenItemsRepository;
 import com.mangle.retailshopapp.recharge.service.CommissionRateAdminService;
 import com.mangle.retailshopapp.recharge.service.CounterEntryService;
@@ -80,6 +82,7 @@ import com.mangle.retailshopapp.recharge.service.OperatorConfigService;
 import com.mangle.retailshopapp.recharge.service.RechargeFailureResolutionService.Settlement;
 import com.mangle.retailshopapp.recharge.service.RechargeFailureResolutionService;
 import com.mangle.retailshopapp.recharge.service.RechargeFulfilmentService;
+import com.mangle.retailshopapp.recharge.service.RechargeGatewayService;
 import com.mangle.retailshopapp.recharge.service.RechargeHistoryService;
 import com.mangle.retailshopapp.recharge.service.RechargeLedgerPostings;
 import com.mangle.retailshopapp.recharge.service.RechargeResponseMapper;
@@ -176,6 +179,8 @@ public class RechargeController {
     private final TvConnectionManagementService tvConnections;
     private final CommissionRateAdminService rateAdmin;
     private final RechargeLedgerPostings ledgerPostings;
+    private final RechargeGatewayService gateway;
+    private final RcVendorCallLogRepository vendorCallLog;
 
     public RechargeController(RechargeSettlementService settlement,
                               RechargeFulfilmentService fulfilment,
@@ -194,7 +199,9 @@ public class RechargeController {
                               Clock clock,
                               TvConnectionManagementService tvConnections,
                               CommissionRateAdminService rateAdmin,
-                              RechargeLedgerPostings ledgerPostings) {
+                              RechargeLedgerPostings ledgerPostings,
+                              RechargeGatewayService gateway,
+                              RcVendorCallLogRepository vendorCallLog) {
         this.settlement = settlement;
         this.fulfilment = fulfilment;
         this.resolution = resolution;
@@ -213,6 +220,8 @@ public class RechargeController {
         this.tvConnections = tvConnections;
         this.rateAdmin = rateAdmin;
         this.ledgerPostings = ledgerPostings;
+        this.gateway = gateway;
+        this.vendorCallLog = vendorCallLog;
     }
 
     // ------------------------------------------------------------------
@@ -296,7 +305,12 @@ public class RechargeController {
 
         try {
             var settled = settlement.settle(recharges, tenders, staffUserId, idempotencyKey);
-            TransactionResponse body = toResponse(settled, principal);
+            // §4.3: OUTSIDE settle()'s own transaction, which has already
+            // committed by the time this line runs. The common case needs no
+            // polling at all (§5.0) - a synchronously-resolving vendor means
+            // this same response already shows COMPLETED/FAILED.
+            var withGatewayOutcome = settled.withRecharges(gateway.submitAll(settled.recharges()));
+            TransactionResponse body = toResponse(withGatewayOutcome, principal);
             return ResponseEntity
                     .created(URI.create("/recharge/transactions/" + settled.paymentId()))
                     .body(body);
@@ -358,18 +372,27 @@ public class RechargeController {
     }
 
     /**
-     * Unresolved failures (#11). Also never year-filtered.
+     * Unresolved failures (#11), plus any {@code PENDING} recharge stuck past
+     * the 60-minute automatic-polling cutoff (design-vendor-gateway.md §5.1,
+     * §6.2) — "the same visibility this endpoint already gives an unresolved
+     * {@code FAILED} row, extended to a {@code PENDING} row this old." Also
+     * never year-filtered.
      *
-     * <p>One status, not a pair: a resolved failure has MOVED to {@code RETRIED}
-     * or {@code REFUNDED}, so {@code STATUS_CODE = 'FAILED'} IS the unresolved set
-     * (design-domain.md §5.2).
+     * <p>One status, not a pair, for the {@code FAILED} half: a resolved
+     * failure has MOVED to {@code RETRIED} or {@code REFUNDED}, so
+     * {@code STATUS_CODE = 'FAILED'} IS the unresolved set (design-domain.md
+     * §5.2). Use {@link RechargeWorkItemResponse#status} to tell a stuck
+     * {@code PENDING} row apart from a {@code FAILED} one — the list is no
+     * longer homogeneous.
      */
     @GetMapping("/recharges/failures")
     public PageResponse<RechargeWorkItemResponse> failures(
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
 
-        return toWorkItems(openItems.findUnresolvedFailures(PageRequest.of(page, size)));
+        LocalDateTime pendingStuckCutoff = LocalDateTime.now(clock)
+                .minusMinutes(RechargeGatewayService.PENDING_AUTO_POLL_CUTOFF_MINUTES);
+        return toWorkItems(openItems.findUnresolvedFailures(pendingStuckCutoff, PageRequest.of(page, size)));
     }
 
     // ------------------------------------------------------------------
@@ -405,6 +428,43 @@ public class RechargeController {
                                  Principal principal) {
         String reason = request == null ? null : request.reason();
         return mapper.toRecharge(fulfilment.markFailed(rechargeId, reason, staffIdOf(principal)));
+    }
+
+    // ------------------------------------------------------------------
+    // Vendor gateway — poll on demand, and the support drill-down
+    // (design-vendor-gateway.md §5.1, §11)
+    // ------------------------------------------------------------------
+
+    /**
+     * Asks the vendor again, right now (§5.1). The same call the foreground
+     * poll makes every few seconds while the counter screen is open on this
+     * recharge, and the manual "Check now" button staff gets once automatic
+     * polling stops at the 60-minute mark (§5.1, §6.2) — same endpoint
+     * either way, just staff-triggered instead of timer-triggered.
+     *
+     * <p>A no-op, not an error, for a row that is not {@code PENDING} any
+     * more — see {@link RechargeGatewayService#checkStatus}'s own javadoc:
+     * it already resolved, by a poll and a staff click racing, and the first
+     * one to arrive wins with no coordination needed (§5.2).
+     */
+    @PostMapping("/recharges/{rechargeId}/check-status")
+    public RechargeResponse checkStatus(@PathVariable int rechargeId) {
+        return mapper.toRecharge(gateway.checkStatus(rechargeId));
+    }
+
+    /**
+     * The support/reference drill-down (§11) — every submit/poll/
+     * balance-probe attempt against this recharge, raw and untouched,
+     * oldest first. Not used by the live counter screen, which reads
+     * {@code RechargeResponse}'s own cheap {@code vendorStatus}/
+     * {@code vendorMessage} fields instead; this is "show me everything
+     * that happened," for a support conversation or a disputed top-up.
+     */
+    @GetMapping("/recharges/{rechargeId}/vendor-log")
+    public List<VendorCallLogResponse> vendorLog(@PathVariable int rechargeId) {
+        return vendorCallLog.findByRechargeIdOrderByRequestedAtAsc(rechargeId).stream()
+                .map(VendorCallLogResponse::from)
+                .toList();
     }
 
     // ------------------------------------------------------------------

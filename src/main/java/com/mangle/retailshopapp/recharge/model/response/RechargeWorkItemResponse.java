@@ -3,6 +3,7 @@ package com.mangle.retailshopapp.recharge.model.response;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+import com.mangle.retailshopapp.recharge.domain.RechargeStatus;
 import com.mangle.retailshopapp.recharge.domain.ServiceType;
 
 /**
@@ -13,6 +14,14 @@ import com.mangle.retailshopapp.recharge.domain.ServiceType;
  * held 7, and 89% of recharges have more than five minutes before the next. It is
  * normally EMPTY, so the screen should read as "nothing waiting" rather than as a
  * list that happens to have no rows.
+ *
+ * <p>{@code status} and the three vendor fields were added when
+ * {@code /recharges/failures} grew to also carry a stuck-{@code PENDING} row
+ * past the 60-minute mark (design-vendor-gateway.md §5.1, §6.2) — the list is
+ * no longer homogeneously {@code FAILED}, so a client needs {@code status} to
+ * tell the two kinds of row apart. {@code failureReason} stays {@code null}
+ * on a stuck-{@code PENDING} row exactly as it always has for any non-failed
+ * one.
  */
 public record RechargeWorkItemResponse(
         int rechargeId,
@@ -26,5 +35,9 @@ public record RechargeWorkItemResponse(
         BigDecimal surcharge,
         LocalDateTime rechargeAt,
         int paymentId,
-        String failureReason) {
+        String failureReason,
+        RechargeStatus status,
+        String vendorStatus,
+        String vendorMessage,
+        LocalDateTime statusCheckedAt) {
 }

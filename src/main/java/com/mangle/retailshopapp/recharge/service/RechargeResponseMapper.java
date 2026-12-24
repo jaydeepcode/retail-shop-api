@@ -154,7 +154,11 @@ public class RechargeResponseMapper {
                 r.getSurcharge(),
                 r.getRechargeDttm(),
                 r.getTxnId(),
-                r.getFailureReason());
+                r.getFailureReason(),
+                r.getStatusCode(),
+                r.getVendorStatus(),
+                r.getVendorMessage(),
+                r.getStatusCheckedAt());
     }
 
     @Transactional(readOnly = true)
