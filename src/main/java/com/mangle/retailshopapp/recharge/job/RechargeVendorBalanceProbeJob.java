@@ -20,35 +20,42 @@ import com.mangle.retailshopapp.recharge.repo.RcVendorRepository;
 
 /**
  * The balance health probe (design-vendor-gateway.md §5.3, §7 step 6) —
- * catching a systemic fault before it hides inside individual sales.
+ * a standing, nameable health fact about the A1Topup CONNECTION, logged as a
+ * {@code BALANCE_PROBE} row in {@code rc_vendor_call_log} on a schedule,
+ * independent of whether anyone is recharging.
  *
- * <p>{@code AUTH}, {@code IP_WHITELIST}, and {@code NETWORK} errors are
- * facts about the CONNECTION, not about any one recharge: a stale token or
- * a relay IP that fell off A1Topup's whitelist fails every subsequent
- * recharge on that route the same way until a person fixes it. This probe
- * calls {@code gateway.balance()} on a schedule, independent of whether
- * anyone is recharging, and logs it as a {@code BALANCE_PROBE} row in
- * {@code rc_vendor_call_log} — a standing, nameable fact rather than one
- * {@code VENDOR_ERROR} at a time scattered across otherwise-normal sales.
+ * <p>⚠ <b>CANNOT DETECT AN IP-WHITELIST FAULT AT ALL — found 2026-12-25,
+ * narrower than §5.3's own framing, which led with exactly that example.</b>
+ * A1Topup's IP whitelist restriction applies to the submit (POST) call only;
+ * {@code balance()} is a GET and works whether or not the caller's IP is
+ * whitelisted. So this probe can catch a genuinely bad/expired token
+ * ({@code AUTH}) or an outright outage ({@code NETWORK}/{@code VENDOR_DOWN}),
+ * but "the relay's IP fell off the whitelist" — specifically named in §5.3 as
+ * the motivating case — will never show up here; it only ever surfaces when
+ * a real {@code submit()} is attempted and fails. This is a vendor-imposed
+ * limit, not something this codebase controls, and no amount of widening
+ * {@code balance()}'s return type fixes it.
  *
- * <p>⚠ <b>DOES NOT YET FLIP A VISIBLE FLAG THE COUNTER SCREEN CHECKS</b> —
- * §5.3's "fall back to the fully-manual experience before offering the
- * automatic path" is a {@code shop-web} concern, out of scope for this
- * backend-only session (per the session brief). This job's own contribution
- * is the standing fact itself, in {@code rc_vendor_call_log}, ready for that
- * later session (or a future endpoint) to read — nothing here needs to
- * change to add that consumer.
+ * <p>⚠ <b>HAS NO REAL-TIME OPERATIONAL EFFECT TODAY, AND THAT IS HONEST, NOT
+ * A BUG.</b> Nothing reads what this job writes — there is no flag any other
+ * code checks before offering the automatic path (that half of §5.3 is a
+ * {@code shop-web} concern, out of scope here), and no backend logic
+ * consults the latest probe before attempting a real {@code submit()}/
+ * {@code checkStatus()} either. A failing probe and a failing real sale
+ * discover the same outage independently, on their own schedules; the probe
+ * does not make the sale fail faster or avoid a doomed attempt. Its only
+ * value right now is the historical record in {@code rc_vendor_call_log} —
+ * "was A1Topup down at 2pm" is answerable after the fact. Making it matter
+ * in real time (e.g. {@code RechargeGatewayService} skipping straight to the
+ * manual fallback when the latest probe is unhealthy) is a real, separate
+ * enhancement, not implied by this job's existence.
  *
- * <p>⚠ <b>Coarser than §5.3's own framing.</b> {@link RechargeGateway#balance}
- * returns a bare, nullable {@code BigDecimal} per the original interface
- * design, not a categorised result — so this probe can tell SUCCESS from
- * FAILURE but not, today, {@code AUTH} from {@code NETWORK} from
- * {@code IP_WHITELIST} the way {@link RechargeGateway#submit} and
- * {@link RechargeGateway#checkStatus} can. Logged as {@code VENDOR_ERROR}/
- * {@code UNKNOWN} on any failure. Widening {@code balance()}'s return type
- * to carry a category is a reasonable follow-up if finer-grained alerting
- * is wanted later; not done here because nothing yet consumes the
- * distinction (see the point above).
+ * <p>Also coarser than §5.3's own framing for a second reason:
+ * {@link RechargeGateway#balance} returns a bare, nullable {@code BigDecimal}
+ * per the original interface design, not a categorised result — so even
+ * within what it CAN detect, this probe only tells SUCCESS from FAILURE,
+ * logged as {@code VENDOR_ERROR}/{@code UNKNOWN}, not which of
+ * {@code AUTH}/{@code NETWORK}/{@code VENDOR_DOWN} it was.
  */
 @Component
 @Profile("!test")
