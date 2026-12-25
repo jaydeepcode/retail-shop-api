@@ -1,5 +1,6 @@
 package com.mangle.retailshopapp.recharge.repo;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -18,4 +19,12 @@ public interface RcVendorRepository extends JpaRepository<RcVendor, String> {
      * match is the only one there is.
      */
     Optional<RcVendor> findByRouteCodeAndActiveTrueAndSupportsPollTrue(String routeCode);
+
+    /**
+     * Every vendor the balance health probe (§5.3, §7 step 6) should check —
+     * vendor-agnostic on purpose, same reasoning as
+     * {@code RechargeGatewayPollJob}: this covers every active vendor, not
+     * just A1Topup, with no change needed when a second one arrives.
+     */
+    List<RcVendor> findByActiveTrue();
 }

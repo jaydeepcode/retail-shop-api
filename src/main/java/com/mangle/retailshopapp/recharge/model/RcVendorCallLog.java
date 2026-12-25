@@ -1,5 +1,6 @@
 package com.mangle.retailshopapp.recharge.model;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 import com.mangle.retailshopapp.recharge.gateway.GatewayResult;
@@ -22,6 +23,13 @@ import lombok.Setter;
  * <p>{@code Long}, not {@code Integer}: V44 declares {@code ID BIGINT}, the
  * same reasoning {@code acc_voucher.VOUCHER_ID} already follows — this grows
  * with every poll tick against a {@code PENDING} row, not once per recharge.
+ *
+ * <p>{@code rechargeId} is nullable since V45: a {@code BALANCE_PROBE} row
+ * (§5.3, §7 step 6) is a vendor-level health check, not about any one
+ * recharge — V44 declared this column {@code NOT NULL}, which made a
+ * {@code BALANCE_PROBE} row impossible to insert at all. {@code
+ * ck_vcl_recharge_required} still enforces it for {@code SUBMIT}/
+ * {@code STATUS_POLL}, which always have one.
  */
 @Getter
 @Setter
@@ -34,7 +42,7 @@ public class RcVendorCallLog {
     @Column(name = "ID")
     private Long id;
 
-    @Column(name = "RECHARGE_ID", nullable = false)
+    @Column(name = "RECHARGE_ID")
     private Integer rechargeId;
 
     @Column(name = "VENDOR_CODE", nullable = false, length = 20)
@@ -76,6 +84,32 @@ public class RcVendorCallLog {
                 ? null
                 : "status=" + result.vendorStatus() + "; message=" + result.vendorMessage();
         log.vendorTxid = result.vendorTxId();
+        return log;
+    }
+
+    /**
+     * A {@code BALANCE_PROBE} row (§5.3) — no recharge behind it, and
+     * {@link com.mangle.retailshopapp.recharge.gateway.RechargeGateway#balance}
+     * returns a bare, nullable {@code BigDecimal} rather than a
+     * {@link GatewayResult}, so this does not go through {@link #of}.
+     * {@code null} is the adapter's own best-effort failure signal (its
+     * javadoc: "a failed probe is the balance health job's problem") —
+     * logged here as {@code VENDOR_ERROR}/{@code UNKNOWN} since the
+     * interface does not expose which category of fault it was.
+     */
+    public static RcVendorCallLog ofBalanceProbe(String vendorCode, LocalDateTime requestedAt,
+                                                 BigDecimal balance) {
+        RcVendorCallLog log = new RcVendorCallLog();
+        log.vendorCode = vendorCode;
+        log.callType = "BALANCE_PROBE";
+        log.requestedAt = requestedAt;
+        if (balance == null) {
+            log.outcome = "VENDOR_ERROR";
+            log.errorCategory = "UNKNOWN";
+        } else {
+            log.outcome = "SUCCESS";
+            log.rawResponse = balance.toPlainString();
+        }
         return log;
     }
 }
