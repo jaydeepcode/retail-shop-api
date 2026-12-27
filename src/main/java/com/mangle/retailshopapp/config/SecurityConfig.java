@@ -96,7 +96,14 @@ public class SecurityConfig {
                                 .hasAnyAuthority(SecurityConstants.ADMIN_USER,
                                                  SecurityConstants.NORMAL_USER)
 
-                        .requestMatchers("/*", "/index.html", "/static/**", "/assets/**").permitAll()
+                        // /media/** joined this line after the combined-jar packaging test found
+                        // Angular's esbuild builder moves a component-stylesheet asset referenced
+                        // by a real relative path (as opposed to the root-absolute "/assets/..."
+                        // convention) into its own hashed "media/" output folder, distinct from
+                        // "/assets/**" below — the login background image 403'd until this was
+                        // added (deployment-combined-jar.md).
+                        .requestMatchers("/*", "/index.html", "/static/**", "/assets/**", "/media/**")
+                                .permitAll()
                         // Public endpoints - specific paths first
                         .requestMatchers("/authenticate", "/refresh-token").permitAll()
                         .requestMatchers("/customer/register", "/customer/check-mobile").permitAll()
